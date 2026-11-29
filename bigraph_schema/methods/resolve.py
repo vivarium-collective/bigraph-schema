@@ -944,7 +944,20 @@ def resolve(current, update, path=None):
     elif update is None or update == {} or update == []:
         return current
     else:
-        raise Exception(f'\ncannot resolve types, not schemas:\n{current}\n{update}\n')
+        locus = ""
+        if path:
+            try:
+                locus = " at '" + "/".join(str(p) for p in path) + "'"
+            except Exception:
+                locus = ""
+        raise Exception(
+            "\ncannot resolve types, not schemas" + locus + ":\n"
+            f"  current (type/schema): {current}\n"
+            f"  update  (value):       {update}\n"
+            "A plain value is being resolved against a type schema. A common cause is a store\n"
+            "declared as {'_type': <type>, '_value': <value>}: put the type on the writer/reader\n"
+            "PORT (outputs()/inputs()) and keep the store a plain value, or check the store/schema\n"
+            "shape at this location.\n")
 
 
 # ---------------------------------------------------------------------------
