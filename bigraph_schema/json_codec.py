@@ -74,6 +74,35 @@ class BigraphJSONEncoder(json.JSONEncoder):
         except ImportError:
             pass
 
+        # scipy.sparse matrices. scipy is optional here, like pint: without it no
+        # sparse object can exist, so this branch is simply skipped.
+        try:
+            from scipy import sparse as sp
+        except ImportError:
+            sp = None
+        if sp is not None and sp.issparse(obj):
+            if obj.format in ('csr', 'csc'):
+                return {
+                    '__sparse__': True,
+                    'format': obj.format,
+                    'shape': list(obj.shape),
+                    'dtype': str(obj.dtype),
+                    'data': obj.data.tolist(),
+                    'indices': obj.indices.tolist(),
+                    'indptr': obj.indptr.tolist(),
+                }
+            # Other formats are written as COO; they come back as COO with the same values.
+            coo = obj.tocoo()
+            return {
+                '__sparse__': True,
+                'format': 'coo',
+                'shape': list(coo.shape),
+                'dtype': str(coo.dtype),
+                'data': coo.data.tolist(),
+                'row': coo.row.tolist(),
+                'col': coo.col.tolist(),
+            }
+
         # numpy
         try:
             import numpy as np
@@ -182,6 +211,26 @@ def bigraph_json_hook(obj: Any) -> Any:
         import numpy as np
         dtype = np.dtype([tuple(field) for field in obj['dtype']])
         return np.array([tuple(row) for row in obj['data']], dtype=dtype).reshape(obj['shape'])
+    if obj.get('__sparse__'):
+        try:
+            import numpy as np
+            from scipy import sparse as sp
+        except ImportError as exc:
+            raise ImportError("decoding a sparse matrix requires scipy") from exc
+        shape = tuple(obj['shape'])
+        dtype = obj['dtype']
+        fmt = obj['format']
+        if fmt in ('csr', 'csc'):
+            ctor = sp.csr_matrix if fmt == 'csr' else sp.csc_matrix
+            return ctor(
+                (np.array(obj['data'], dtype=dtype),
+                 np.array(obj['indices'], dtype=np.int32),
+                 np.array(obj['indptr'], dtype=np.int32)),
+                shape=shape)
+        return sp.coo_matrix(
+            (np.array(obj['data'], dtype=dtype),
+             (np.array(obj['row'], dtype=np.int32), np.array(obj['col'], dtype=np.int32))),
+            shape=shape)
     if obj.get('__set__'):
         return set(obj['data'])
     if obj.get('__bytes__'):
