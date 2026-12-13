@@ -50,6 +50,7 @@ from bigraph_schema.methods import (
     check,
     validate,
     render,
+    to_json_schema,
     serialize,
     realize,
     merge,
@@ -648,6 +649,19 @@ class Core:
         """
         found = self.access(schema)
         return render(found, defaults=defaults)
+
+    def to_json_schema(self, schema):
+        """Project a schema onto a standard JSON Schema fragment.
+
+        A lossy sibling of :meth:`render`: ``render`` emits bigraph-schema's own
+        encoding; ``to_json_schema`` emits a JSON Schema an external consumer can
+        use directly (an MCP tool ``inputSchema``, an OpenAPI parameter, a form
+        generator). Lets a tool layer PROJECT the type system instead of
+        hand-re-deriving tool contracts. See ``methods/json_schema.py`` for the
+        shape of the projection.
+        """
+        found = self.access(schema)
+        return to_json_schema(found)
 
     def default_merges(self, schema, path=()):
         """Generate a representative state that satisfies a schema.
