@@ -68,3 +68,69 @@ def test_unelaborated_capability_survives_visibly():
     rules = [_elaborate('adheres', ADHESION, 'strength', 'proc')]  # no secretes rule
     out = compile_to_normal_form(_flat_abstract(), rules, abstract_types=ABSTRACT_TYPES)
     assert 'secretes' in leftover_abstract_types(out, ABSTRACT_TYPES)
+
+
+# --- Task 2: two-tier nesting — tissue-minted shared store, cells wire up ----
+
+def _nested_abstract():
+    mk = lambda rate: {'_type': 'cell_type', 'secretes': {'_type': 'secretes', 'rate': rate}}
+    return {'tissue': {'_type': 'tissue', 'cell_a': mk(0.1), 'cell_b': mk(0.2)}}
+
+
+def _tissue_mint_rule():
+    # tissue-scoped: mint ONE typed field store, fire once (Absent 'field')
+    redex = {'rest': Site(), 'field': Absent()}
+    reactum = {'rest': Site(),
+               'field': {'_type': 'map[float]', '_value': {}}}
+    # constrain to tissue nodes via _type on the matched node:
+    return ReactionRule(redex={'_type': 'tissue', **redex},
+                        reactum={'_type': 'tissue', **reactum},
+                        instantiation={'rest': 'rest'}, label='mint tissue field')
+
+
+def _cell_secretes_rule():
+    # cell-scoped: mint a process wired UP two levels to the tissue field
+    redex = {'cap': {'_type': 'secretes', 'rate': Site()}, 'proc': Absent()}
+    reactum = {'cap': {'_type': 'secretes', 'rate': Site()},
+               'proc': {'_type': 'process', 'address': SECRETION,
+                        'config': {'rate': Site()},
+                        'inputs': {'field': ['..', '..', 'field']},
+                        'outputs': {'field': ['..', '..', 'field']}}}
+    return ReactionRule(redex=redex, reactum=reactum,
+                        instantiation={'rate': 'rate'}, label='elaborate secretes (nested)')
+
+
+def test_find_matches_honors_node_own_type():
+    # A redex carrying its own _type must match ONLY nodes with that control,
+    # not every dict node. (Child _type constraints already work; node-own did not.)
+    from bigraph_schema.assembly import find_matches
+    redex = {'_type': 'tissue', 'rest': Site()}
+    doc = {'tissue': {'_type': 'tissue', 'a': {'_type': 'cell_type'}},
+           'other': {'_type': 'organ'}}
+    paths = {m.path for m in find_matches(doc, redex)}
+    assert paths == {('tissue',)}
+
+
+def test_tissue_mints_one_shared_store_cells_wire_up():
+    rules = [_tissue_mint_rule(), _cell_secretes_rule()]
+    out = compile_to_normal_form(_nested_abstract(), rules, abstract_types=ABSTRACT_TYPES)
+    tissue = out['tissue']
+    # exactly one shared field store, typed
+    assert tissue['field']['_type'] == 'map[float]'
+    # both cells' processes wire to THE SAME store, by place-path
+    for cell in ('cell_a', 'cell_b'):
+        w = tissue[cell]['proc']['outputs']['field']
+        assert w == ['..', '..', 'field']
+    assert tissue['cell_a']['proc']['config']['rate'] == 0.1
+    assert tissue['cell_b']['proc']['config']['rate'] == 0.2
+    assert leftover_abstract_types(out, ABSTRACT_TYPES) == set()
+
+
+def test_sibling_tissues_do_not_collide():
+    doc = {'t1': dict(_nested_abstract()['tissue']),
+           't2': dict(_nested_abstract()['tissue'])}
+    out = compile_to_normal_form(doc, [_tissue_mint_rule(), _cell_secretes_rule()],
+                                 abstract_types=ABSTRACT_TYPES)
+    # each tissue owns its own field; wiring stays relative, no cross-wiring
+    assert 'field' in out['t1'] and 'field' in out['t2']
+    assert out['t1']['cell_a']['proc']['outputs']['field'] == ['..', '..', 'field']
