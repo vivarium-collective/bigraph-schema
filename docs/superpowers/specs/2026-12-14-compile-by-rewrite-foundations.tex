@@ -223,10 +223,13 @@ R_c \;=\; \bigl\{\ \type{cap}{:}\{\type{\_type}{:}c,\ p{:}\Site\},\quad
                    m{:}\ \mathtt{Absent}\ \bigr\},
 \]
 \[
-R_c' \;=\; \bigl\{\ \type{cap}{:}\{\type{\_type}{:}c,\ p{:}\Site\},\quad
-                   m{:}\ \underbrace{\{\type{\_type}{:}\type{process},\dots\}}_{\text{minted process}}\ \bigr\},
+R_c' \;=\; \bigl\{\ m{:}\ \underbrace{\{\type{\_type}{:}\type{process},\dots\}}_{\text{minted process}}\ \bigr\},
 \]
-with $\eta_c$ threading the matched parameter $p$ into the process \type{config}.
+with $\eta_c$ threading the matched parameter $p$ into the process \type{config}. The
+reactum does \emph{not} re-emit the capability: a reaction \emph{consumes} its redex,
+so the capability $c$ is removed as the process is minted. This is what lets
+dissolution stay a blind strip (below): a capability that survives elaboration is,
+unambiguously, one that no rule fired on.
 A \textbf{two-tier} discipline separates ownership of shared state: a
 \emph{container} rule (keyed on \type{tissue}) mints a shared store once; a
 \emph{leaf} rule (keyed on a cell capability) mints a process that wires \emph{up}
@@ -249,12 +252,15 @@ number of unmarked capability occurrences, a non-negative integer. \qed
 \end{proof}
 
 \paragraph{Dissolution.}
-Elaboration leaves the abstract controls in place beside the minted processes; an
-executable core rejects them. Dissolution $\delta$ removes exactly the declared
-abstract controls: it strips \type{\_type} wherever it lies in $\absc$, and
-deletes spent capability markers (nodes whose control is in $\absc$ with no
-\type{process} descendant). Every other node --- processes, typed stores, plain
-data --- is untouched.
+Elaboration leaves the \emph{container} controls (\type{cell\_type}, \type{tissue})
+in place beside the minted processes; an executable core rejects them. Because
+elaboration already consumed every capability it fired on, dissolution $\delta$ has
+no spent markers to chase: it simply strips \type{\_type} on a container that holds
+a minted process --- the container becomes a generic store. A node still carrying an
+abstract control with no \type{process} in its subtree is one elaboration did
+\emph{not} complete; $\delta$ keeps it, so it stays visible (via
+$\mathrm{leftover}_{\absc}$) as a compile-incompleteness signal. Every other node ---
+processes, typed stores, plain data --- is untouched.
 
 \begin{definition}[Compile]
 $\compile \;=\; \delta \,\circ\, \nf_{\mathcal{E}\!lab}$. Operationally,
@@ -328,12 +334,11 @@ One rule per capability, actor-agnostic, NAC-guarded on \type{proc}.
 \type{AdhesionProcess}\,)
 \begin{lstlisting}
 redex    {"cap": {"_type":"adheres","strength": []}, "proc": Absent}
-reactum  {"cap": {"_type":"adheres","strength": []},
-          "proc": {"_type":"process", "address":"local:!...AdhesionProcess",
+reactum  {"proc": {"_type":"process", "address":"local:!...AdhesionProcess",
                    "config": {"strength": []},
                    "inputs":  {"cells": ["..","cells"]},
                    "outputs": {"cells": ["..","cells"]}}}
-instantiation  {"strength": "strength"}
+instantiation  {"strength": "strength"}   % capability consumed; param still threaded
 \end{lstlisting}
 \end{elabbox}
 
@@ -352,13 +357,12 @@ Deterministic $\nf_{\mathcal{E}\!lab}$ fires each rule once (Prop.~\ref{prop:ter
 \]
 
 \noindent
-After firing, each cell carries its minted process beside the (now spent)
-capability:
+After firing, the capability is gone (consumed) and the minted process stands in
+its place:
 
 \begin{rulebox}
 \begin{lstlisting}
 "epithelial": {"_type":"cell_type",
-   "adheres": {"_type":"adheres","strength":7.0},
    "proc": {"_type":"process","address":"local:!...AdhesionProcess",
             "config":{"strength":7.0},
             "inputs":{"cells":["..","cells"]},"outputs":{"cells":["..","cells"]}}}
@@ -366,14 +370,15 @@ capability:
 \end{rulebox}
 
 \noindent
-The NAC $\mathtt{Absent}(\type{proc})$ now fails at both occurrences, so the system
-is quiescent --- the compile terminates without a step limit biting.
+With the capability consumed (and $\mathtt{Absent}(\type{proc})$ as a belt-and-braces
+guard) the redex no longer matches, so the system is quiescent --- the compile
+terminates without a step limit biting.
 
 \subsection{Dissolution and the executable composite}
 
-$\delta$ strips the abstract controls (\type{cell\_type}) and deletes the spent
-markers (\type{adheres}, \type{secretes}), keeping processes and the \type{cells}
-store:
+$\delta$ strips the container control (\type{cell\_type}); the capabilities were
+already consumed during elaboration, so only the processes and the \type{cells}
+store remain:
 
 \begin{rulebox}
 \begin{lstlisting}

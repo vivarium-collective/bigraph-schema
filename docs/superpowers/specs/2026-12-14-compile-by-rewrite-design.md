@@ -45,7 +45,10 @@ the current 1.9.1 code with no framework changes.
 - **Compile = elaborate + dissolve**, both expressed as reaction rules:
   - *elaborate*: each capability rewrites into the executable process node(s) that
     implement it, with the capability's parameters threaded into process `config`
-    and the process wired to the right shared stores;
+    and the process wired to the right shared stores. The rule **consumes** the
+    capability (a reaction consumes its redex), so a capability that survives
+    elaboration is unambiguously one no rule fired on — which is what lets dissolve
+    stay a blind strip;
   - *dissolve*: strip the abstract scaffolding (actor `_type`s, consumed capability
     markers) so the normal form is a **pure executable composite**.
 - Deterministic, **terminating** compilation to a unique normal form —
