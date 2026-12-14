@@ -1,7 +1,8 @@
 import pytest
 from bigraph_schema.assembly import ReactionRule, Absent, Site
 from bigraph_schema.compile import (
-    compile_to_normal_form, dissolve_scaffolding, leftover_abstract_types, CompileError)
+    compile_to_normal_form, dissolve_scaffolding, leftover_abstract_types,
+    assert_order_invariant, CompileError)
 
 ABSTRACT_TYPES = {'cell_type', 'tissue', 'adheres', 'secretes'}
 ADHESION = 'local:!demo.AdhesionProcess'
@@ -134,3 +135,18 @@ def test_sibling_tissues_do_not_collide():
     # each tissue owns its own field; wiring stays relative, no cross-wiring
     assert 'field' in out['t1'] and 'field' in out['t2']
     assert out['t1']['cell_a']['proc']['outputs']['field'] == ['..', '..', 'field']
+
+
+# --- Task 3: pragmatic confluence — order-invariance + idempotence -----------
+
+def test_compile_is_order_invariant():
+    rules = [_tissue_mint_rule(), _cell_secretes_rule()]
+    canon = assert_order_invariant(_nested_abstract(), rules, ABSTRACT_TYPES)
+    assert canon['tissue']['field']['_type'] == 'map[float]'
+
+
+def test_recompile_is_idempotent():
+    rules = [_elaborate('secretes', SECRETION, 'rate', 'proc')]
+    once = compile_to_normal_form(_flat_abstract(), rules, abstract_types=ABSTRACT_TYPES)
+    twice = compile_to_normal_form(once, rules, abstract_types=ABSTRACT_TYPES)
+    assert once == twice            # Absent guards + dissolved markers -> fixpoint

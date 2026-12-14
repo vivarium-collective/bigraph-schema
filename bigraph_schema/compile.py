@@ -17,6 +17,7 @@ from bigraph_schema.assembly import run_reactions
 
 __all__ = [
     'compile_to_normal_form',
+    'assert_order_invariant',
     'dissolve_scaffolding',
     'leftover_abstract_types',
     'CompileError',
@@ -46,6 +47,33 @@ def compile_to_normal_form(state, elaboration_rules, *, abstract_types, max_step
                 f'elaboration did not quiesce within {max_steps} steps '
                 f'(rule set may be cyclic or unguarded)')
     return dissolve_scaffolding(state2, abstract_types)
+
+
+def assert_order_invariant(state, rules, abstract_types, *, orderings=None, max_steps=200):
+    """Compile under several rule orderings and assert they agree (pragmatic confluence).
+
+    Because elaboration redexes are capability-keyed and ``Absent``-guarded they do
+    not overlap, so the normal form should not depend on rule order. This checks that
+    empirically: it compiles under ``orderings`` (default: the given order, its
+    reverse, and -- with more than two rules -- one rotation), requires all results
+    equal, and returns the canonical normal form. Raises :class:`CompileError`,
+    naming the two orderings, on disagreement.
+    """
+    base = list(rules)
+    if orderings is None:
+        orderings = [base, list(reversed(base))]
+        if len(base) > 2:
+            orderings.append(base[1:] + base[:1])
+    results = [
+        compile_to_normal_form(state, order, abstract_types=abstract_types,
+                               max_steps=max_steps)
+        for order in orderings]
+    canon = results[0]
+    for i, result in enumerate(results[1:], start=1):
+        if result != canon:
+            raise CompileError(
+                f'compile is order-dependent: orderings 0 and {i} disagree')
+    return canon
 
 
 def _has_process(node):
