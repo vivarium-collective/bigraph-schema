@@ -1695,17 +1695,27 @@ def find_matches(state, redex, control_status=None):
     """
     results = []
 
+    # A redex may carry its own control (``_type``/``_control``) at the top; it
+    # then matches only nodes with that control (Milner: a control labels a node).
+    # Without this guard the top-level sort is silently ignored and the redex
+    # matches every dict node. Child-level controls are already enforced by
+    # ``_match_node`` during ``_match_dict`` recursion.
+    redex_sort = redex.get('_type', redex.get('_control')) \
+        if isinstance(redex, dict) else None
+
     def walk(node, path):
         if isinstance(node, dict):
-            bindings = {}
-            if _match_dict(node, redex, bindings):
-                key_map = bindings.pop('__key_map__', {})
-                if control_status is None or is_active(
-                        state, path, control_status):
-                    results.append(Match(
-                        path=path,
-                        bindings=bindings,
-                        key_map=key_map))
+            node_sort = node.get('_type', node.get('_control'))
+            if redex_sort is None or node_sort == redex_sort:
+                bindings = {}
+                if _match_dict(node, redex, bindings):
+                    key_map = bindings.pop('__key_map__', {})
+                    if control_status is None or is_active(
+                            state, path, control_status):
+                        results.append(Match(
+                            path=path,
+                            bindings=bindings,
+                            key_map=key_map))
             for key, child in node.items():
                 if isinstance(key, str) and not key.startswith('_'):
                     walk(child, path + (key,))

@@ -1,0 +1,492 @@
+\documentclass[11pt]{article}
+
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage[most]{tcolorbox}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+
+% ---- palette ---------------------------------------------------------
+\definecolor{ink}{HTML}{1b1f24}
+\definecolor{accent}{HTML}{2d6a9f}
+\definecolor{accent2}{HTML}{b5651d}
+\definecolor{soft}{HTML}{eef3f8}
+\definecolor{soft2}{HTML}{f7efe6}
+\definecolor{rule}{HTML}{c9d6e2}
+\color{ink}
+
+% ---- JSON listing style ---------------------------------------------
+\lstdefinelanguage{json}{
+  basicstyle=\ttfamily\footnotesize,
+  showstringspaces=false,
+  breaklines=true,
+  frame=none,
+  literate=
+   *{0}{{{\color{accent2}0}}}{1}
+    {1}{{{\color{accent2}1}}}{1}
+    {2}{{{\color{accent2}2}}}{1}
+    {3}{{{\color{accent2}3}}}{1}
+    {4}{{{\color{accent2}4}}}{1}
+    {5}{{{\color{accent2}5}}}{1}
+    {6}{{{\color{accent2}6}}}{1}
+    {7}{{{\color{accent2}7}}}{1}
+    {8}{{{\color{accent2}8}}}{1}
+    {9}{{{\color{accent2}9}}}{1}
+    {:}{{{\color{accent}{:}}}}{1}
+    {,}{{{\color{ink},}}}{1},
+}
+\lstset{language=json}
+
+% ---- theorem-like boxes ---------------------------------------------
+\newtheorem{definition}{Definition}
+\newtheorem{proposition}{Proposition}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\newtcolorbox{rulebox}[1][]{colback=soft,colframe=rule,boxrule=0.5pt,
+  arc=2pt,left=8pt,right=8pt,top=6pt,bottom=6pt,#1}
+\newtcolorbox{elabbox}[1][]{colback=soft2,colframe=accent2!40,boxrule=0.5pt,
+  arc=2pt,left=8pt,right=8pt,top=6pt,bottom=6pt,#1}
+
+\newcommand{\type}[1]{\textsf{\small#1}}
+\newcommand{\toq}{\mathbin{\longrightarrow}}
+\newcommand{\reactarrow}{\mathrel{\leadsto}}
+\newcommand{\absc}{\mathcal{A}}
+\newcommand{\exec}{\mathcal{E}}
+\newcommand{\nf}{\mathrm{nf}}
+\newcommand{\compile}{\mathsf{compile}}
+\newcommand{\Site}{\ensuremath{\square}}
+
+\title{\textbf{Compile-by-Rewrite}\\[2pt]
+\large A Bigraphical Reactive System for turning a shared actor library\\
+into executable process-bigraph composites}
+\author{Vivarium Collective --- bigraph-schema}
+\date{14 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+We want people to assemble a simulation from a public library of reusable
+\emph{actors} --- cell types, tissue types --- and have that assembly compile to
+something executable, entirely \emph{inside} the process-bigraph formalism rather
+than through a bespoke compiler bolted alongside it. This note gives the formal
+foundations. Actors are bigraph \emph{types}; an assembly is a ground bigraph
+composed from them; and compilation is a \emph{Bigraphical Reactive System} (BRS):
+a set of reaction (rewrite) rules that elaborate each abstract capability into the
+concrete processes that implement it, followed by a dissolution of the abstract
+scaffolding. The rewrite machinery this rests on already ships in
+\texttt{bigraph\_schema.assembly}. We fix the definitions, state the determinism
+and termination properties the compiler relies on, and work a complete example
+component by component.
+\end{abstract}
+
+\section{Motivation}
+
+The current \texttt{viva-multicell-blueprint} pipeline takes a roster of
+\emph{actors} and, through ordinary Python, merges them into a flat ``blueprint''
+and then emits a process-bigraph composite. It works, but nothing about the
+transformation is bigraph-theoretic: it cannot be shared, composed, or reasoned
+about as an operation on bigraphs. The thesis of this note is that the
+transformation \emph{is} naturally a bigraph rewrite, and that casting it as one
+buys us a single formalism for three things at once:
+
+\begin{enumerate}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{Sharing.} An actor is a typed bigraph fragment --- a unit a library
+  can publish and a user can drop into an assembly.
+  \item \textbf{Composition.} Assembling actors (cells inside tissues, wired to
+  shared fields) is bigraph composition: nesting in the place graph, wiring in the
+  link graph.
+  \item \textbf{Compilation.} Turning the abstract assembly into an executable
+  composite is the application of \emph{reaction rules} --- the rewrite capability
+  of the formalism \emph{is} the compiler.
+\end{enumerate}
+
+\section{Bigraphs and process-bigraph documents}
+\label{sec:bigraphs}
+
+A \emph{bigraph} superimposes two independent graphs on one set of nodes
+\cite{milner}: a \emph{place graph}, a forest that expresses nesting (which node
+sits inside which), and a \emph{link graph}, a hypergraph that expresses
+connectivity (which ports share an edge). Nodes carry \emph{controls} drawn from a
+\emph{signature} $K$; each control fixes a port arity and, under a \emph{sorting}
+discipline, which controls may nest inside which.
+
+process-bigraph works with a concrete, serialisable presentation of a bigraph: a
+nested document (a tree of dictionaries) in which
+
+\begin{itemize}[leftmargin=1.4em,itemsep=2pt]
+  \item the \textbf{nesting of the dictionaries is the place graph};
+  \item a node's control is its \type{\_type} field; and
+  \item a \textbf{wire} --- a relative path such as \lstinline|["..","cells"]| ---
+  names a shared store, giving the \textbf{link graph}.
+\end{itemize}
+
+An \emph{executable} node is a node whose control is \type{process}:
+\[
+\{\ \type{\_type}{:}\ \type{process},\ \type{address}{:}\ a,\ \type{config}{:}\ \gamma,\
+\type{inputs}{:}\ \iota,\ \type{outputs}{:}\ o\ \}.
+\]
+Its \type{address} $a$ resolves, in a runtime \emph{core}, to a \texttt{Process}
+class; \type{config} $\gamma$ parameterises it; and \type{inputs}/\type{outputs}
+$\iota,o$ wire its ports to stores. A document all of whose process nodes resolve,
+wired to well-typed stores, is an executable \emph{composite}.
+
+\begin{definition}[Signatures for compilation]
+We split the signature into two parts. The \textbf{abstract} controls
+$\absc$ name actors and their capabilities
+(\type{tissue}, \type{cell\_type}, \type{adheres}, \type{secretes}, \dots). The
+\textbf{executable} controls $\exec$ name runtime structure (\type{process} and the
+data-store types, e.g. \type{map[float]}). A document is in \emph{actor form} if
+its controls lie in $\absc$ (no \type{process} nodes); in \emph{executable
+form} if its controls lie in $\exec$.
+\end{definition}
+
+\section{Reaction rules and Bigraphical Reactive Systems}
+\label{sec:brs}
+
+A BRS equips a set of bigraphs with \emph{reaction rules} that rewrite them
+\cite{milner}. A rule rewrites a matched region, leaving the surrounding context
+and wiring intact. We use the parametric form implemented by
+\texttt{bigraph\_schema.assembly.ReactionRule}.
+
+\begin{definition}[Parametric reaction rule]
+A rule is a triple $\rho=(R,\,R',\,\eta)$:
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item a \textbf{redex} $R$, a pattern whose \emph{sites} $\Site$ are holes that
+  match arbitrary subtrees, and whose \emph{link variables} match wires;
+  \item a \textbf{reactum} $R'$, the replacement, also with sites;
+  \item an \textbf{instantiation} $\eta$ mapping each reactum site to the redex
+  site whose matched subtree fills it (a redex site used twice is shared; one used
+  zero times is discarded).
+\end{itemize}
+\end{definition}
+
+\begin{definition}[Matching]
+A \emph{match} of $R$ in an agent $a$ is a decomposition
+$a \;=\; C\circ\bigl((R\,|\,\mathrm{id})\bigr)\circ\omega$ --- a context $C$, a
+filling of $R$'s sites by subtrees, and a wiring $\omega$ of its link variables ---
+realised concretely as a subtree of $a$ whose structure agrees with $R$. Controls
+match on \type{\_type}; a site matches anything; a repeated link variable forces
+two wires to be equal. A \textbf{negative application condition} (NAC),
+written $\mathtt{Absent}(k)$, requires key $k$ to be absent (or empty) at the match
+site, so a rule can refuse to fire where its own output already exists.
+\end{definition}
+
+\begin{definition}[Reaction]
+If $R$ matches $a$ with context $C$, filling $\sigma$, wiring $\omega$, then $a$
+\emph{reacts} to
+$a' \;=\; C\circ\bigl((R'\,|\,\mathrm{id})\bigr)\circ\omega$, with $R'$'s sites
+filled through $\eta$ from $\sigma$. We write $a \reactarrow_\rho a'$, and
+$a \reactarrow_{\mathcal R} a'$ if some $\rho\in\mathcal R$ applies. A
+\emph{normal form} is an agent with no redex; $\nf_{\mathcal R}$ denotes the result
+of rewriting to one.
+\end{definition}
+
+\begin{remark}
+Concretely (\texttt{fire\_rule}), a reaction deletes exactly the children the redex
+consumed and splices in the reactum's children; a node's \type{\_type} and other
+structural keys that the redex did not name are preserved. The driver
+\texttt{run\_reactions} iterates reactions, either \emph{deterministically} (fire
+the first matching rule each step, to quiescence) or \emph{stochastically}
+(Gillespie selection by rate). bigraph-schema already encodes CCS, Mobile Ambients
+and Petri nets this way, which is the template we follow.
+\end{remark}
+
+\section{Compilation as a BRS}
+\label{sec:compile}
+
+Compilation maps an actor-form document to an executable-form one. We factor it
+into \emph{elaboration} (a terminating BRS that mints executable structure) and
+\emph{dissolution} (removal of the spent abstract scaffolding).
+
+\paragraph{Elaboration.}
+We give a rule set $\mathcal{E}\!lab$ with \textbf{one rule per capability},
+\emph{keyed on the capability's control, not on the actor that carries it}, so a
+single rule serves every actor in the library. Each rule carries a NAC that fires
+it once:
+
+\begin{definition}[Elaboration rule]
+For a capability control $c\in\absc$ with marker key $m$, the rule
+$\rho_c=(R_c,R_c',\eta_c)$ has
+\[
+R_c \;=\; \bigl\{\ \type{cap}{:}\{\type{\_type}{:}c,\ p{:}\Site\},\quad
+                   m{:}\ \mathtt{Absent}\ \bigr\},
+\]
+\[
+R_c' \;=\; \bigl\{\ m{:}\ \underbrace{\{\type{\_type}{:}\type{process},\dots\}}_{\text{minted process}}\ \bigr\},
+\]
+with $\eta_c$ threading the matched parameter $p$ into the process \type{config}. The
+reactum does \emph{not} re-emit the capability: a reaction \emph{consumes} its redex,
+so the capability $c$ is removed as the process is minted. This is what lets
+dissolution stay a blind strip (below): a capability that survives elaboration is,
+unambiguously, one that no rule fired on.
+A \textbf{two-tier} discipline separates ownership of shared state: a
+\emph{container} rule (keyed on \type{tissue}) mints a shared store once; a
+\emph{leaf} rule (keyed on a cell capability) mints a process that wires \emph{up}
+to that store by place-path. Minted stores are typed and initialised at mint time,
+so dissolution never has to synthesise a schema.
+\end{definition}
+
+\begin{proposition}[Fire-once termination]
+\label{prop:term}
+Let $\mathcal{E}\!lab$ consist of NAC-guarded rules, each of whose reactum
+establishes its own marker $m$. Then every redex occurrence fires at most once, and
+the number of reactions is bounded by the number of capability occurrences in the
+document. Hence $\reactarrow_{\mathcal{E}\!lab}$ is terminating.
+\end{proposition}
+\begin{proof}[Sketch]
+Firing $\rho_c$ at an occurrence installs $m$; its redex requires
+$\mathtt{Absent}(m)$, so the same occurrence no longer matches, and no reactum of
+$\mathcal{E}\!lab$ removes a marker. Each reaction thus strictly decreases the
+number of unmarked capability occurrences, a non-negative integer. \qed
+\end{proof}
+
+\paragraph{Dissolution.}
+Elaboration leaves the \emph{container} controls (\type{cell\_type}, \type{tissue})
+in place beside the minted processes; an executable core rejects them. Because
+elaboration already consumed every capability it fired on, dissolution $\delta$ has
+no spent markers to chase: it simply strips \type{\_type} on a container that holds
+a minted process --- the container becomes a generic store. A node still carrying an
+abstract control with no \type{process} in its subtree is one elaboration did
+\emph{not} complete; $\delta$ keeps it, so it stays visible (via
+$\mathrm{leftover}_{\absc}$) as a compile-incompleteness signal. Every other node ---
+processes, typed stores, plain data --- is untouched.
+
+\begin{definition}[Compile]
+$\compile \;=\; \delta \,\circ\, \nf_{\mathcal{E}\!lab}$. Operationally,
+\texttt{compile\_to\_normal\_form} runs $\mathcal{E}\!lab$ deterministically to
+quiescence (raising if it fails to quiesce within a step budget), then applies
+$\delta$ with the declared abstract set.
+\end{definition}
+
+\begin{proposition}[Determinism]
+\label{prop:conf}
+The deterministic strategy yields a single result. Moreover, because the
+$\mathcal{E}\!lab$ redexes are keyed on distinct capability controls and
+NAC-guarded, no two rules compete for one occurrence: the rules are
+non-overlapping, so the normal form is independent of the order in which rules are
+tried.
+\end{proposition}
+
+\begin{remark}[Confluence stance]
+We take the \emph{pragmatic} reading of Proposition~\ref{prop:conf}: a deterministic
+driver, a termination guard, the non-overlap discipline, and a test that a few rule
+orderings agree. Full critical-pair confluence analysis is out of scope.
+\end{remark}
+
+\section{Worked example}
+\label{sec:example}
+
+We compile a two-actor assembly, component by component, then show the nested
+variant that mints a shared store. (This is the validated spike, hardened into the
+acceptance target.)
+
+\subsection{The actor form}
+
+Two actors: an \emph{epithelial} cell that \type{adheres} and an \emph{immune} cell
+that \type{secretes}, over a shared \type{cells} store.
+
+\begin{rulebox}
+\begin{lstlisting}
+{
+  "cells":      {"ep": 1.0, "im": 1.0},
+  "epithelial": {"_type": "cell_type",
+                 "adheres":  {"_type": "adheres",  "strength": 7.0}},
+  "immune":     {"_type": "cell_type",
+                 "secretes": {"_type": "secretes", "rate": 0.1}}
+}
+\end{lstlisting}
+\end{rulebox}
+
+\noindent
+Its place graph (nesting) and the empty link graph:
+
+\begin{center}
+\begin{tikzpicture}[every node/.style={font=\footnotesize},
+  box/.style={draw=rule,fill=soft,rounded corners=2pt,inner sep=4pt},
+  capbox/.style={draw=accent2!50,fill=soft2,rounded corners=2pt,inner sep=3pt},
+  store/.style={draw=accent!50,fill=white,rounded corners=2pt,inner sep=3pt}]
+\node[store] (cells) {\ttfamily cells};
+\node[box,right=1.2cm of cells] (ep) {\type{cell\_type} \textit{epithelial}};
+\node[box,right=1.2cm of ep] (im) {\type{cell\_type} \textit{immune}};
+\node[capbox,below=0.5cm of ep] (adh) {\type{adheres}\ \ $s{=}7.0$};
+\node[capbox,below=0.5cm of im] (sec) {\type{secretes}\ \ $r{=}0.1$};
+\draw[rule] (ep)--(adh); \draw[rule] (im)--(sec);
+\end{tikzpicture}
+\end{center}
+
+\subsection{The elaboration rules}
+
+One rule per capability, actor-agnostic, NAC-guarded on \type{proc}.
+
+\begin{elabbox}
+\textbf{$\rho_{\type{adheres}}$} \quad (\,$p=\type{strength}$, address
+\type{AdhesionProcess}\,)
+\begin{lstlisting}
+redex    {"cap": {"_type":"adheres","strength": []}, "proc": Absent}
+reactum  {"proc": {"_type":"process", "address":"local:!...AdhesionProcess",
+                   "config": {"strength": []},
+                   "inputs":  {"cells": ["..","cells"]},
+                   "outputs": {"cells": ["..","cells"]}}}
+instantiation  {"strength": "strength"}   % capability consumed; param still threaded
+\end{lstlisting}
+\end{elabbox}
+
+\noindent
+$\rho_{\type{secretes}}$ is identical with $\type{secretes}/\type{rate}/
+\type{SecretionProcess}$. The site $\Site$ is written \lstinline|[]| above; it
+captures the matched scalar and $\eta$ threads it into \type{config}.
+
+\subsection{Elaboration: the rewrite sequence}
+
+Deterministic $\nf_{\mathcal{E}\!lab}$ fires each rule once (Prop.~\ref{prop:term}):
+
+\[
+\text{actor form}\ \reactarrow_{\rho_{\type{adheres}}}\ \cdot\
+\reactarrow_{\rho_{\type{secretes}}}\ \text{(quiescent)}.
+\]
+
+\noindent
+After firing, the capability is gone (consumed) and the minted process stands in
+its place:
+
+\begin{rulebox}
+\begin{lstlisting}
+"epithelial": {"_type":"cell_type",
+   "proc": {"_type":"process","address":"local:!...AdhesionProcess",
+            "config":{"strength":7.0},
+            "inputs":{"cells":["..","cells"]},"outputs":{"cells":["..","cells"]}}}
+\end{lstlisting}
+\end{rulebox}
+
+\noindent
+With the capability consumed (and $\mathtt{Absent}(\type{proc})$ as a belt-and-braces
+guard) the redex no longer matches, so the system is quiescent --- the compile
+terminates without a step limit biting.
+
+\subsection{Dissolution and the executable composite}
+
+$\delta$ strips the container control (\type{cell\_type}); the capabilities were
+already consumed during elaboration, so only the processes and the \type{cells}
+store remain:
+
+\begin{rulebox}
+\begin{lstlisting}
+{
+  "cells":      {"ep": 1.0, "im": 1.0},
+  "epithelial": {"proc": {"_type":"process","address":"local:!...AdhesionProcess",
+                          "config":{"strength":7.0},
+                          "inputs":{"cells":["..","cells"]},
+                          "outputs":{"cells":["..","cells"]}}},
+  "immune":     {"proc": {"_type":"process","address":"local:!...SecretionProcess",
+                          "config":{"rate":0.1},
+                          "inputs":{"cells":["..","cells"]},
+                          "outputs":{"cells":["..","cells"]}}}
+}
+\end{lstlisting}
+\end{rulebox}
+
+\noindent
+This is executable form: two \type{process} nodes, both wired to the shared
+\type{cells} store. Its link graph:
+
+\begin{center}
+\begin{tikzpicture}[every node/.style={font=\footnotesize},
+  proc/.style={draw=accent2!60,fill=soft2,rounded corners=2pt,inner sep=4pt},
+  store/.style={draw=accent!60,fill=soft,rounded corners=2pt,inner sep=4pt}]
+\node[store] (cells) {\ttfamily cells \{ep,\,im\}};
+\node[proc,above left=0.6cm and 1.1cm of cells] (adh) {\type{process} Adhesion};
+\node[proc,above right=0.6cm and 1.1cm of cells] (sec) {\type{process} Secretion};
+\draw[-{Latex[length=1.5mm]},accent] (adh) -- (cells);
+\draw[-{Latex[length=1.5mm]},accent] (sec) -- (cells);
+\end{tikzpicture}
+\end{center}
+
+Instantiated in a core and run, the two processes update the shared store --- the
+spike confirmed state evolution over several steps. In bigraph-schema the
+acceptance test asserts this \emph{structure}; the ``it runs'' proof belongs to the
+downstream consumer, which depends on process-bigraph.
+
+\subsection{The nested variant: a tissue-minted shared store}
+
+The one capability the flat example does not exercise is \emph{minting shared
+state}. Put the two cells inside a \type{tissue}:
+
+\begin{rulebox}
+\begin{lstlisting}
+{"tissue": {"_type":"tissue",
+   "cell_a": {"_type":"cell_type","secretes":{"_type":"secretes","rate":0.1}},
+   "cell_b": {"_type":"cell_type","secretes":{"_type":"secretes","rate":0.2}}}}
+\end{lstlisting}
+\end{rulebox}
+
+\noindent
+A \emph{container} rule keyed on \type{tissue}, NAC-guarded on \type{field}, mints
+one typed store; the \emph{leaf} rule wires each cell's process \emph{up} two levels
+to it:
+
+\begin{elabbox}
+\begin{lstlisting}
+# container rule (fires once per tissue)
+redex    {"_type":"tissue", "rest": [], "field": Absent}
+reactum  {"_type":"tissue", "rest": [], "field": {"_type":"map[float]","_value":{}}}
+
+# leaf rule (fires once per cell), process wires UP to the tissue field
+reactum  "...proc": {"_type":"process","address":"local:!...SecretionProcess",
+                     "config":{"rate": []},
+                     "inputs": {"field": ["..","..","field"]},
+                     "outputs":{"field": ["..","..","field"]}}
+\end{lstlisting}
+\end{elabbox}
+
+\noindent
+After $\compile$, the tissue owns exactly one \type{field} store and both cells'
+processes wire to \emph{the same} store (settling the ownership question that a
+per-firing fresh wire would get wrong --- two cells must \emph{share} one field, not
+mint two):
+
+\begin{center}
+\begin{tikzpicture}[every node/.style={font=\footnotesize},
+  box/.style={draw=rule,fill=soft,rounded corners=2pt,inner sep=4pt},
+  proc/.style={draw=accent2!60,fill=soft2,rounded corners=2pt,inner sep=3pt},
+  store/.style={draw=accent!60,fill=white,rounded corners=2pt,inner sep=3pt}]
+\node[store] (field) {\ttfamily field : map[float]};
+\node[proc,below left=0.7cm and 0.6cm of field] (a) {\type{process} \textit{cell\_a} ($r{=}0.1$)};
+\node[proc,below right=0.7cm and 0.6cm of field] (b) {\type{process} \textit{cell\_b} ($r{=}0.2$)};
+\begin{scope}[on background layer]
+  \node[box,fit=(field)(a)(b),inner sep=10pt,label={[font=\footnotesize\itshape]above:tissue}] {};
+\end{scope}
+\draw[-{Latex[length=1.5mm]},accent] (a) -- (field);
+\draw[-{Latex[length=1.5mm]},accent] (b) -- (field);
+\end{tikzpicture}
+\end{center}
+
+\section{Relation to the existing machinery}
+
+Everything above rests on code already in \texttt{bigraph\_schema.assembly}:
+\texttt{ReactionRule} (redex/reactum/instantiation), structural matching keyed on
+\type{\_type} with \texttt{Site}, \texttt{LinkVar} and \texttt{Absent}, and
+\texttt{run\_reactions} for deterministic rewriting to quiescence --- the same
+engine \texttt{calculi.py} uses for CCS, Mobile Ambients and Petri nets. The new
+surface is thin: a \texttt{compile\_to\_normal\_form} driver (elaborate, guard
+termination, dissolve), the dissolution pass, and --- the one genuinely new
+primitive this may require --- reactum \emph{minting} of fresh shared stores and the
+wiring up to them. That delta, and nothing more, is what ``develop the formalism
+first'' means here.
+
+\begin{thebibliography}{9}
+\bibitem{milner} R.~Milner. \textit{The Space and Motion of Communicating Agents}.
+Cambridge University Press, 2009.
+\end{thebibliography}
+
+\end{document}
