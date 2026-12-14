@@ -1,5 +1,5 @@
 import pytest
-from bigraph_schema.assembly import ReactionRule, Absent, Site
+from bigraph_schema.assembly import ReactionRule, Absent, Site, LinkVar
 from bigraph_schema.compile import (
     compile_to_normal_form, dissolve_scaffolding, leftover_abstract_types,
     assert_order_invariant, CompileError)
@@ -20,10 +20,11 @@ def _flat_abstract():
 
 
 def _elaborate(cap_type, addr, param, marker):
-    # one rule per capability, cell-type-agnostic, fire-once via Absent(marker)
+    # one rule per capability, cell-type-agnostic, fire-once via Absent(marker).
+    # The reactum CONSUMES the capability (no 'cap') and mints the process, so a
+    # surviving capability is unambiguously one no rule elaborated.
     redex = {'cap': {'_type': cap_type, param: Site()}, marker: Absent()}
-    reactum = {'cap': {'_type': cap_type, param: Site()},
-               marker: {'_type': 'process', 'address': addr,
+    reactum = {marker: {'_type': 'process', 'address': addr,
                         'config': {param: Site()},
                         'inputs': {'cells': ['..', 'cells']},
                         'outputs': {'cells': ['..', 'cells']}}}
@@ -71,6 +72,19 @@ def test_unelaborated_capability_survives_visibly():
     assert 'secretes' in leftover_abstract_types(out, ABSTRACT_TYPES)
 
 
+def test_unelaborated_capability_survives_beside_an_elaborated_sibling():
+    # A cell carrying TWO capabilities where only one has a rule: the elaborated
+    # one is consumed into a process, the unelaborated one must survive visibly
+    # (C1 — the sibling-process heuristic silently deleted it).
+    doc = {'cell': {'_type': 'cell_type',
+                    'adheres': {'_type': 'adheres', 'strength': 7.0},   # has a rule
+                    'secretes': {'_type': 'secretes', 'rate': 0.1}}}    # no rule
+    rules = [_elaborate('adheres', ADHESION, 'strength', 'proc')]
+    out = compile_to_normal_form(doc, rules, abstract_types=ABSTRACT_TYPES)
+    assert out['cell']['proc']['_type'] == 'process'          # adheres elaborated
+    assert 'secretes' in leftover_abstract_types(out, ABSTRACT_TYPES)  # survives visibly
+
+
 # --- Task 2: two-tier nesting — tissue-minted shared store, cells wire up ----
 
 def _nested_abstract():
@@ -92,8 +106,7 @@ def _tissue_mint_rule():
 def _cell_secretes_rule():
     # cell-scoped: mint a process wired UP two levels to the tissue field
     redex = {'cap': {'_type': 'secretes', 'rate': Site()}, 'proc': Absent()}
-    reactum = {'cap': {'_type': 'secretes', 'rate': Site()},
-               'proc': {'_type': 'process', 'address': SECRETION,
+    reactum = {'proc': {'_type': 'process', 'address': SECRETION,
                         'config': {'rate': Site()},
                         'inputs': {'field': ['..', '..', 'field']},
                         'outputs': {'field': ['..', '..', 'field']}}}
@@ -150,3 +163,24 @@ def test_recompile_is_idempotent():
     once = compile_to_normal_form(_flat_abstract(), rules, abstract_types=ABSTRACT_TYPES)
     twice = compile_to_normal_form(once, rules, abstract_types=ABSTRACT_TYPES)
     assert once == twice            # Absent guards + dissolved markers -> fixpoint
+
+
+def _mint_edge_rule():
+    # mints a process wired by a FRESH hyperedge (unbound LinkVar -> gensym ~e_N),
+    # fire-once via Absent('proc'); node-own _type 'wires'
+    redex = {'_type': 'wires', 'x': Site(), 'proc': Absent()}
+    reactum = {'_type': 'wires', 'x': Site(),
+               'proc': {'_type': 'process', 'address': 'local:!demo.P',
+                        'inputs': {'p': LinkVar('e')},
+                        'outputs': {'p': LinkVar('e')}}}
+    return ReactionRule(redex=redex, reactum=reactum,
+                        instantiation={'x': 'x'}, label='mint edge')
+
+
+def test_order_invariant_tolerates_minted_edges():
+    # Fresh-edge minting gives different ~e_N ids on each compile run; the
+    # order-invariance check must not mistake that gensym non-determinism for
+    # genuine order dependence (I1).
+    doc = {'a': {'_type': 'wires', 'x': 1.0}, 'b': {'_type': 'wires', 'x': 2.0}}
+    canon = assert_order_invariant(doc, [_mint_edge_rule()], set())
+    assert canon['a']['proc']['_type'] == 'process'

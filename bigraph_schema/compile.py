@@ -12,8 +12,15 @@ scaffolding, leaving a pure executable-form document. See
 """
 
 import copy
+import re
 
 from bigraph_schema.assembly import run_reactions
+
+# Fresh hyperedges minted by a reactum (unbound LinkVar) are named with a
+# module-global gensym counter (``~e_<N>`` in assembly._gensym_edge), so their ids
+# differ between two compile runs. They are canonicalized before order-invariance
+# comparison so gensym non-determinism is not mistaken for order dependence.
+_MINTED_EDGE_RE = re.compile(r'^~e_\d+$')
 
 __all__ = [
     'compile_to_normal_form',
@@ -68,12 +75,44 @@ def assert_order_invariant(state, rules, abstract_types, *, orderings=None, max_
         compile_to_normal_form(state, order, abstract_types=abstract_types,
                                max_steps=max_steps)
         for order in orderings]
-    canon = results[0]
+    reference = _canonicalize_minted_edges(results[0])
     for i, result in enumerate(results[1:], start=1):
-        if result != canon:
+        if _canonicalize_minted_edges(result) != reference:
             raise CompileError(
                 f'compile is order-dependent: orderings 0 and {i} disagree')
-    return canon
+    return results[0]
+
+
+def _canonicalize_minted_edges(doc):
+    """Rename gensym edge ids (``~e_<N>``) to position-canonical tokens.
+
+    Minted-edge ids differ run-to-run; replacing each distinct one with a token in
+    first-occurrence order lets two normal forms compare equal when they differ
+    only in those ids (genuine structural differences still compare unequal).
+    """
+    mapping = {}
+
+    def token(value):
+        if value not in mapping:
+            mapping[value] = f'~e#{len(mapping)}'
+        return mapping[value]
+
+    def walk(node):
+        if isinstance(node, dict):
+            return {
+                (token(k) if isinstance(k, str) and _MINTED_EDGE_RE.match(k) else k):
+                    walk(v)
+                for k, v in node.items()}
+        if isinstance(node, list):
+            return [
+                token(v) if isinstance(v, str) and _MINTED_EDGE_RE.match(v)
+                else walk(v)
+                for v in node]
+        if isinstance(node, str) and _MINTED_EDGE_RE.match(node):
+            return token(node)
+        return node
+
+    return walk(doc)
 
 
 def _has_process(node):
@@ -90,23 +129,13 @@ def _has_process(node):
 def _dissolve(node, abstract_types):
     if not isinstance(node, dict):
         return node
-    # A spent capability marker is an abstract-typed child with no process in its
-    # own subtree that sits beside a minted process (elaboration happened here).
-    # The sibling-process signal is what distinguishes a *spent* marker from an
-    # *unelaborated* capability (which must survive visibly) -- both look identical
-    # on their own subtree. (Ruling: refines the plan's subtree-only rule, which
-    # would silently delete an unelaborated capability.)
-    sibling_process = any(
-        isinstance(v, dict) and v.get('_type') == 'process' for v in node.values())
-    if sibling_process:
-        for k, v in list(node.items()):
-            if (isinstance(v, dict) and v.get('_type') in abstract_types
-                    and not _has_process(v)):
-                del node[k]
-    # Strip the abstract control only on a container that actually holds a minted
-    # process -- it becomes a generic store. A dangling abstract node with no
-    # process in its subtree (an unelaborated capability) keeps its _type, so it
-    # stays visible to leftover_abstract_types as a compile-incompleteness signal.
+    # Elaboration rules consume the capabilities they elaborate (their reactums do
+    # not re-emit the capability), so dissolution never has to guess which markers
+    # are spent. It only strips the abstract control off a container that actually
+    # holds a minted process -- that container becomes a generic store. A dangling
+    # abstract node with no process in its subtree (an unelaborated capability, or
+    # a not-yet-elaborated container) keeps its _type and stays visible to
+    # leftover_abstract_types as a compile-incompleteness signal.
     if node.get('_type') in abstract_types and _has_process(node):
         node.pop('_type', None)
     for v in node.values():
