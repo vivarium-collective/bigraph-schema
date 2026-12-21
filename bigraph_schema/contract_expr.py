@@ -7,10 +7,16 @@ the frozen Expr tree.
 """
 from __future__ import annotations
 import ast as _ast
+import operator as _operator
 from dataclasses import dataclass
 
 class ExprError(ValueError):
     """A contract expression is malformed or uses a disallowed construct."""
+
+class EvalError(ExprError):
+    """A contract expression cannot be evaluated against the given environment —
+    a referenced path is absent, or the values have the wrong shape or type. The
+    caller treats this as *not checkable* (skip), never as a violation."""
 
 REDUCERS = frozenset({'sum', 'min', 'max', 'abs', 'all', 'any'})
 _CMP = {_ast.Eq: '==', _ast.NotEq: '!=', _ast.Lt: '<', _ast.LtE: '<=', _ast.Gt: '>', _ast.GtE: '>='}
@@ -72,6 +78,92 @@ def _path(node, expr):
         raise ExprError(f'a name path must start at a bare root (inputs/outputs/config/state) in {expr!r}')
     parts.append(node.id)
     return tuple(reversed(parts))
+
+_ARITH = {'+': _operator.add, '-': _operator.sub, '*': _operator.mul, '/': _operator.truediv}
+_COMPARE = {'==': _operator.eq, '!=': _operator.ne, '<': _operator.lt,
+            '<=': _operator.le, '>': _operator.gt, '>=': _operator.ge}
+
+
+def _is_seq(value):
+    """A sized value to broadcast/reduce elementwise — list, tuple, or an array-like
+    (e.g. a numpy ndarray), but never a string, bytes, or mapping. Avoids importing
+    numpy: anything with ``__len__`` that is not a scalar wrapper counts."""
+    if isinstance(value, (str, bytes, dict)):
+        return False
+    if isinstance(value, (list, tuple)):
+        return True
+    return hasattr(value, '__len__')
+
+
+def _broadcast(left, right, fn):
+    """Apply ``fn`` scalar-to-scalar, or elementwise with scalar broadcasting when
+    either side is a sequence (so ``all(outputs.m >= 0)`` compares each element)."""
+    sl, sr = _is_seq(left), _is_seq(right)
+    if not sl and not sr:
+        return fn(left, right)
+    if sl and sr:
+        if len(left) != len(right):
+            raise EvalError(f'length mismatch: {len(left)} vs {len(right)}')
+        return [fn(a, b) for a, b in zip(left, right)]
+    if sl:
+        return [fn(a, right) for a in left]
+    return [fn(left, b) for b in right]
+
+
+def _eval(node, env, tol):
+    kind = node.kind
+    if kind == 'lit':
+        return node.value
+    if kind == 'name':
+        if node.value == ('tol',):
+            return tol
+        try:
+            return env[node.value]
+        except KeyError:
+            raise EvalError(f'no value for path {".".join(node.value)!r}') from None
+    if kind == 'neg':
+        value = _eval(node.args[0], env, tol)
+        return [-x for x in value] if _is_seq(value) else -value
+    if kind == 'bin':
+        return _broadcast(_eval(node.args[0], env, tol), _eval(node.args[1], env, tol),
+                          _ARITH[node.op])
+    if kind == 'cmp':
+        return _broadcast(_eval(node.args[0], env, tol), _eval(node.args[1], env, tol),
+                          _COMPARE[node.op])
+    if kind == 'call':
+        value = _eval(node.args[0], env, tol)
+        if node.op == 'abs':
+            return [abs(x) for x in value] if _is_seq(value) else abs(value)
+        seq = list(value) if _is_seq(value) else [value]
+        if node.op == 'sum':
+            return sum(seq)
+        if node.op in ('min', 'max'):
+            if not seq:
+                raise EvalError(f'{node.op}() of an empty sequence')
+            return min(seq) if node.op == 'min' else max(seq)
+        if node.op == 'all':
+            return all(seq)
+        if node.op == 'any':
+            return any(seq)
+    raise EvalError(f'cannot evaluate node kind {node.kind!r}')  # pragma: no cover
+
+
+def evaluate(expr, env, *, tol=0.0):
+    """Evaluate ``expr`` (a string or :class:`Expr`) against ``env`` — a mapping of
+    path tuples (e.g. ``('inputs', 'x')`` or ``('outputs', 'y', 'new')``) to numbers
+    or sequences. Returns the value (a bool for a comparison/quantifier). Raises
+    :class:`EvalError` when it cannot be evaluated (absent path, bad shape); never
+    uses ``eval``/``exec``."""
+    try:
+        node = expr if isinstance(expr, Expr) else parse(expr)
+        return _eval(node, env, tol)
+    except EvalError:
+        raise
+    except (ExprError, TypeError, ValueError, KeyError, ZeroDivisionError, IndexError) as error:
+        # Any failure to evaluate (including a parse error) surfaces as EvalError so a
+        # runtime enforcer's single `except EvalError` skips it rather than crashing.
+        raise EvalError(str(error)) from error
+
 
 def names_in(ast: Expr) -> set:
     found = set()
