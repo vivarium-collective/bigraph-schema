@@ -1,0 +1,287 @@
+"""Discharge engine (design-by-contract Layer 1a).
+
+Decides, over the frozen ``contract_expr`` trees, whether a producer's ``ensures``
+entails a consumer's ``requires`` — the wire obligation ``p.ensures|_s ⟹ c.requires|_s``
+— without a general SMT solver. Each contract condition in this DSL is a single
+comparison (optionally wrapped in a reducer), so an atom normalizes to
+``(reducer, path, op, bound)`` and entailment is **interval subset** on the same
+``(reducer, path)``, or structural identity, or a registered lemma.
+
+**Sound, not complete:** a false "discharged" is a bug; an atom the engine cannot
+show is reported *undischarged* (left for a human or for runtime), never assumed.
+
+Callers restrict both sides to the shared store first (rewrite ``outputs.<p>`` and
+``inputs.<c>`` to the same path), so here two atoms refer to the same variable iff
+their ``(reducer, path)`` keys are equal. Walking a composite's wiring to produce
+those restricted pairs + the three outcomes (composite-precondition / composition-
+error / unfed-input) is Layer 1b, elsewhere.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+from bigraph_schema.contract_expr import parse as _parse, Expr, ExprError
+
+#: Reducers that wrap the path on the *value* side of a comparison (``sum(x) <= 10``).
+_VALUE_REDUCERS = frozenset({'sum', 'min', 'max', 'abs'})
+#: Reducers that wrap the whole comparison (``all(x >= 0)`` / ``any(...)``).
+_QUANTIFIERS = frozenset({'all', 'any'})
+
+_FLIP = {'<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==', '!=': '!='}
+
+
+@dataclass(frozen=True)
+class Atom:
+    """A normalized single-comparison constraint ``reducer(path) OP bound``
+    (``reducer`` ``None`` for a bare path; ``all``/``any`` for a quantified
+    comparison). Only produced for a comparison of a path to a numeric literal."""
+    reducer: str | None
+    path: tuple
+    op: str
+    bound: float
+
+    @property
+    def key(self):
+        """The variable an atom constrains — two atoms compare iff keys are equal."""
+        return (self.reducer, self.path)
+
+
+@dataclass(frozen=True)
+class Interval:
+    lo: float
+    lo_closed: bool
+    hi: float
+    hi_closed: bool
+
+
+def _as_expr(expr):
+    if isinstance(expr, Expr):
+        return expr
+    try:
+        return _parse(expr)
+    except (ExprError, TypeError):
+        return None
+
+
+def _literal_value(node):
+    """The numeric value of a literal node, including a negated literal
+    (``-5`` parses as ``neg(lit 5)``); ``None`` for a non-literal or a bool."""
+    if node.kind == 'lit' and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return float(node.value)
+    if node.kind == 'neg' and node.args:
+        inner = _literal_value(node.args[0])
+        return None if inner is None else -inner
+    return None
+
+
+def _value_side(node):
+    """Return ``(reducer, path)`` for a value-side node, or ``None`` if it is not a
+    bare path or a ``sum/min/max/abs`` of one."""
+    if node.kind == 'name':
+        return (None, node.value)
+    if node.kind == 'call' and node.op in _VALUE_REDUCERS:
+        inner = node.args[0] if node.args else None
+        if inner is not None and inner.kind == 'name':
+            return (node.op, inner.value)
+    return None
+
+
+def _atom_from_cmp(node, *, reducer_override=None):
+    """Build an :class:`Atom` from a ``cmp`` Expr whose one side is a numeric
+    literal and the other a (reduced) path. ``!=`` and literal-less comparisons
+    return ``None``."""
+    if node.kind != 'cmp':
+        return None
+    op = node.op
+    if op == '!=':
+        return None
+    left, right = node.args
+    # Identify the literal side (incl. a negated literal); normalize path to the left.
+    right_val, left_val = _literal_value(right), _literal_value(left)
+    if right_val is not None:
+        value_node, bound = left, right_val
+    elif left_val is not None:
+        value_node, bound, op = right, left_val, _FLIP[op]
+    else:
+        return None
+    vs = _value_side(value_node)
+    if vs is None:
+        return None
+    reducer, path = vs
+    if reducer_override is not None:
+        if reducer is not None:   # e.g. all(sum(x) >= 0) — out of the sound fragment
+            return None
+        reducer = reducer_override
+    return Atom(reducer=reducer, path=path, op=op, bound=bound)
+
+
+def as_atom(expr):
+    """Normalize ``expr`` (a string or an :class:`Expr`) to an :class:`Atom`, or
+    ``None`` when it is not a single comparison of a (reduced) path to a numeric
+    literal. Never raises."""
+    node = _as_expr(expr)
+    if node is None:
+        return None
+    if node.kind == 'call' and node.op in _QUANTIFIERS:
+        inner = node.args[0] if node.args else None
+        if inner is None or inner.kind != 'cmp':
+            return None
+        return _atom_from_cmp(inner, reducer_override=node.op)
+    return _atom_from_cmp(node)
+
+
+def interval_of(atom):
+    """The :class:`Interval` an atom's comparison constrains its path to."""
+    b = atom.bound
+    if atom.op == '>=':
+        return Interval(b, True, math.inf, False)
+    if atom.op == '>':
+        return Interval(b, False, math.inf, False)
+    if atom.op == '<=':
+        return Interval(-math.inf, False, b, True)
+    if atom.op == '<':
+        return Interval(-math.inf, False, b, False)
+    if atom.op == '==':
+        return Interval(b, True, b, True)
+    raise ValueError(f'no interval for op {atom.op!r}')  # pragma: no cover — != filtered upstream
+
+
+def interval_subset(a, b):
+    """True iff interval ``a`` ⊆ interval ``b`` (so a constraint ``a`` entails ``b``)."""
+    lower_ok = a.lo > b.lo or (a.lo == b.lo and (b.lo_closed or not a.lo_closed))
+    upper_ok = a.hi < b.hi or (a.hi == b.hi and (b.hi_closed or not a.hi_closed))
+    return lower_ok and upper_ok
+
+
+#: Registered lemmas: ``fn(producer_exprs: list[str], consumer_expr: str) -> bool``.
+#: A lemma asserts a domain fact the interval fragment can't see (e.g. "a conserved
+#: total is bounded"); it must be SOUND — a wrong lemma makes the audit lie.
+_LEMMAS: list = []
+
+
+def register_lemma(fn):
+    """Register a sound discharge lemma consulted when interval reasoning cannot
+    show an obligation. Returns ``fn`` (usable as a decorator)."""
+    _LEMMAS.append(fn)
+    return fn
+
+
+def _mentions_tol(node):
+    """True if the Expr references the bare ``tol`` symbol — a per-condition free
+    variable (each condition supplies its own numeric ``tol``), so two conditions
+    that both mention it are not necessarily the same constraint."""
+    if node is None:
+        return False
+    if node.kind == 'name' and node.value == ('tol',):
+        return True
+    return any(_mentions_tol(arg) for arg in node.args)
+
+
+def implies(producer_expr, consumer_expr, *, lemmas=None):
+    """True iff the producer's condition entails the consumer's — by structural
+    identity, by interval containment on the same ``(reducer, path)``, or by a
+    lemma. Sound but incomplete: ``False`` means *not shown*, not *false*."""
+    pe, ce = _as_expr(producer_expr), _as_expr(consumer_expr)
+    # Structural identity is sound only for expressions with no free per-condition
+    # symbol: two identical ``>= -tol`` conditions can carry different numeric tol,
+    # so identity must not discharge a tol-bearing expression (resolve tol first).
+    if pe is not None and ce is not None and pe == ce and not _mentions_tol(pe):
+        return True
+    pa, ca = as_atom(producer_expr), as_atom(consumer_expr)
+    if pa is not None and ca is not None and pa.key == ca.key:
+        if interval_subset(interval_of(pa), interval_of(ca)):
+            return True
+    effective = _LEMMAS if lemmas is None else lemmas
+    return any(fn([producer_expr], consumer_expr) for fn in effective)
+
+
+@dataclass
+class DischargeResult:
+    """Per-obligation outcome of a discharge check."""
+    discharged: list
+    undischarged: list   # [{'expr': str, 'why': str}]
+    ok: bool
+
+
+def discharge(producer_exprs, consumer_exprs, *, lemmas=None):
+    """Try to discharge every consumer ``requires`` against the producer's
+    ``ensures`` (any one producer condition may discharge a consumer condition),
+    then the lemmas (which see all producer conditions at once). Returns a
+    :class:`DischargeResult`; undischarged obligations carry a reason, never
+    dropped."""
+    effective = _LEMMAS if lemmas is None else lemmas
+    discharged, undischarged = [], []
+    for consumer in consumer_exprs:
+        if any(implies(p, consumer, lemmas=[]) for p in producer_exprs) \
+                or any(fn(producer_exprs, consumer) for fn in effective):
+            discharged.append(consumer)
+        else:
+            why = ('not a single-comparison interval atom; no identity or lemma match'
+                   if as_atom(consumer) is None
+                   else 'no producer ensures entails it (interval/identity/lemma)')
+            undischarged.append({'expr': consumer, 'why': why})
+    return DischargeResult(discharged=discharged, undischarged=undischarged,
+                           ok=not undischarged)
+
+
+@dataclass
+class StoreOutcome:
+    """Per-store result of the wiring audit."""
+    store: str
+    discharged: list        # consumer requires entailed by the producers
+    undischarged: list      # [{'expr', 'why', 'outcome'}]
+
+
+@dataclass
+class WiringReport:
+    """The wire-discharge audit of a whole composite's shared stores."""
+    stores: list                 # [StoreOutcome]
+    composite_requires: list     # undischarged bridge-input obligations, pulled up
+    findings: list               # flat [{store, expr, outcome, severity, why}]
+    ok: bool                     # no error-severity finding
+
+
+def audit_wiring(stores, *, bridge_inputs=(), lemmas=None):
+    """Audit a composite's wiring: for each shared store, discharge its consumers'
+    ``requires`` against its producers' ``ensures`` (both already restricted to that
+    store), and classify every undischarged obligation into one of three outcomes:
+
+    - ``composition_error`` — the store is written by a producer inside the composite
+      but that producer's ``ensures`` does not entail the consumer's ``requires``
+      (severity error: parts wired together whose guarantees don't meet assumptions);
+    - ``composite_precondition`` — the store is a bridge input, so the obligation is
+      the environment's to meet; it is pulled up into ``composite_requires`` (not an
+      error — this is how a composite's own ``requires`` is derived);
+    - ``unfed_input`` — no producer writes the store and it is not a bridge input
+      (severity error: a dangling required input, now with a reason).
+
+    ``stores`` maps a store name to ``{'producers': [ensures-exprs], 'consumers':
+    [requires-exprs]}``. Pure; sound-but-incomplete (it inherits :func:`discharge`)."""
+    bridge = set(bridge_inputs)
+    store_outcomes, findings, composite_requires = [], [], []
+    for name, spec in stores.items():
+        producers = list(spec.get('producers') or [])
+        consumers = list(spec.get('consumers') or [])
+        result = discharge(producers, consumers, lemmas=lemmas)
+        for expr in result.discharged:
+            findings.append({'store': name, 'expr': expr, 'outcome': 'discharged',
+                             'severity': 'info', 'why': 'entailed by a producer ensures'})
+        undischarged = []
+        for item in result.undischarged:
+            expr, why = item['expr'], item['why']
+            if producers:
+                outcome, severity = 'composition_error', 'error'
+            elif name in bridge:
+                outcome, severity = 'composite_precondition', 'info'
+                composite_requires.append(expr)
+            else:
+                outcome, severity = 'unfed_input', 'error'
+            findings.append({'store': name, 'expr': expr, 'outcome': outcome,
+                             'severity': severity, 'why': why})
+            undischarged.append({'expr': expr, 'why': why, 'outcome': outcome})
+        store_outcomes.append(StoreOutcome(store=name, discharged=list(result.discharged),
+                                           undischarged=undischarged))
+    ok = not any(f['severity'] == 'error' for f in findings)
+    return WiringReport(stores=store_outcomes, composite_requires=composite_requires,
+                        findings=findings, ok=ok)
