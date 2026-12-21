@@ -141,6 +141,14 @@ class ProcessContract:
                     out.append(condition)
         return out
 
+    def requires_conditions(self):
+        """The ``requires`` (pre) conditions — obligations a caller must meet."""
+        return self.conditions(kind='pre')
+
+    def ensures_conditions(self):
+        """The ``ensures`` (post) conditions — guarantees the process makes."""
+        return self.conditions(kind='post')
+
     def to_dict(self):
         """Return a JSON-safe plain-``dict`` representation."""
         result = asdict(self)
@@ -219,12 +227,37 @@ def _as_amendment(amendment):
 
 CONDITION_KINDS = frozenset({'invariant', 'pre', 'post', 'validity'})
 
+# Runtime postconditions may relate output-after to input-before with the ``.old`` /
+# ``.new`` path suffix convention — e.g. ``sum(outputs.counts.new) == sum(inputs.counts.old)``.
+# These parse as ordinary path segments and the audit resolves the port from the
+# segment after the root, so the trailing ``.old`` / ``.new`` needs no special casing.
 
-def narrow_condition(contract, kind, expr, *, name=None, tol=0.0):
+#: How strongly a condition's guarantee is backed, lowest → highest. ``axiom`` is
+#: merely asserted (an FFI/solver boundary, or a hand-authored claim);
+#: ``validated`` is cross-checked empirically (e.g. a study Test); ``runtime_checked``
+#: is enforced at every update (Layer 3); ``proven`` is statically proven (Kani /
+#: Creusot) and must carry a ``proof`` reference. A condition stores ``trust`` only
+#: when it is authored with one; an absent ``trust`` is read as ``axiom`` (the floor).
+TRUST_LEVELS = ('axiom', 'validated', 'runtime_checked', 'proven')
+_TRUST_RANK = {level: rank for rank, level in enumerate(TRUST_LEVELS)}
+
+
+def trust_rank(level):
+    """The lattice rank of a trust ``level`` (``None`` / unknown → the ``axiom``
+    floor), so trust can be compared and a composite's floor taken as a minimum."""
+    return _TRUST_RANK.get(level, 0)
+
+
+def narrow_condition(contract, kind, expr, *, name=None, tol=0.0, trust=None, proof=None):
     """Return a NEW contract with one declarative condition added as a narrow
     amendment (``detail['condition']``). ``kind`` in ``CONDITION_KINDS``; ``expr``
     is parsed now so a typo fails at authoring. Does not touch the callable
-    admit-path predicates."""
+    admit-path predicates.
+
+    ``trust`` (optional) records how strongly the condition's guarantee is backed
+    (see :data:`TRUST_LEVELS`); it is stored only when given (absent ⇒ ``axiom``).
+    A ``trust='proven'`` claim is malformed without a non-empty ``proof`` reference
+    — the honesty guardrail that keeps "proven" from being decorative."""
     if kind not in CONDITION_KINDS:
         raise ValueError(f'unknown condition kind {kind!r}; use one of {sorted(CONDITION_KINDS)}')
     try:
@@ -233,8 +266,44 @@ def narrow_condition(contract, kind, expr, *, name=None, tol=0.0):
         raise ValueError(f'invalid {kind} expression {expr!r}: {error}') from None
     if not isinstance(tol, (int, float)) or tol < 0:
         raise ValueError(f'tol must be a non-negative number, got {tol!r}')
+    if trust is not None and trust not in TRUST_LEVELS:
+        raise ValueError(f'unknown trust level {trust!r}; use one of {list(TRUST_LEVELS)}')
+    if trust == 'proven' and not (isinstance(proof, str) and proof.strip()):
+        raise ValueError("trust='proven' requires a non-empty proof reference")
     condition = {'kind': kind, 'name': name or f'{kind}_{len(contract.amendments)}', 'expr': expr, 'tol': tol}
+    if trust is not None:
+        condition['trust'] = trust
+    if proof is not None:
+        condition['proof'] = proof
     return amend(contract, Amendment(op='narrow', detail={'condition': condition}))
+
+
+# ── Rattle-style authoring vocabulary over the condition kinds ──────────────
+# requires → a precondition on inputs (the caller's obligation); ensures → a
+# postcondition on outputs (the process's guarantee); config_requires → a
+# construction-time validity condition on config; invariant → preserved across an
+# update. Each is a thin, kind-fixing wrapper over ``narrow_condition`` and passes
+# ``name`` / ``tol`` / ``trust`` / ``proof`` through, so the whole monotone-amendment
+# + audit machinery is reused (DRY), never duplicated.
+
+def requires(contract, expr, **kw):
+    """Add a ``requires`` precondition (``pre``) — an obligation on the caller."""
+    return narrow_condition(contract, 'pre', expr, **kw)
+
+
+def ensures(contract, expr, **kw):
+    """Add an ``ensures`` postcondition (``post``) — a guarantee on the outputs."""
+    return narrow_condition(contract, 'post', expr, **kw)
+
+
+def config_requires(contract, expr, **kw):
+    """Add a construction-time ``config_requires`` condition (``validity``)."""
+    return narrow_condition(contract, 'validity', expr, **kw)
+
+
+def invariant(contract, expr, **kw):
+    """Add an ``invariant`` condition — preserved across every update."""
+    return narrow_condition(contract, 'invariant', expr, **kw)
 
 
 def amend(contract, amendment):

@@ -1,4 +1,6 @@
-from bigraph_schema.contract import ProcessContract, narrow_condition
+from bigraph_schema.contract import (
+    ProcessContract, narrow_condition, Amendment, ensures, requires, trust_rank,
+)
 from bigraph_schema.contract_audit import completeness, Finding, AuditReport, audit_contract
 
 def test_bare_float_ports_score_low():
@@ -88,3 +90,52 @@ def test_lone_non_numeric_min_is_bad_range():
     c = ProcessContract(face={'inputs': {'x': {'_type': 'float', '_min': 'low'}}, 'outputs': {}})
     report = audit_contract(object(), c)
     assert any(f.code == 'bad_range' and f.severity == 'error' for f in report.findings)
+
+
+def test_proven_without_proof_is_unsubstantiated():
+    # A deserialized/hand-built condition can carry trust=proven without a proof
+    # (narrow_condition blocks it at authoring, but audit is the defense-in-depth).
+    c = ProcessContract(
+        face={'inputs': {'mass': 'float'}, 'outputs': {'mass': 'float'}},
+        amendments=[Amendment(op='narrow', detail={'condition': {
+            'kind': 'post', 'name': 'cons', 'expr': 'outputs.mass >= 0', 'tol': 0.0,
+            'trust': 'proven'}})])  # no proof
+    report = audit_contract(object(), c)
+    assert not report.ok
+    assert any(f.code == 'unsubstantiated_proof' and f.severity == 'error' for f in report.findings)
+
+
+def test_unsubstantiated_proven_does_not_launder_trust_floor():
+    # trust=proven without a proof is flagged AND must not count as proven in the
+    # floor — the value a composite aggregates up the chain must carry the honesty
+    # signal, not launder a fabricated guarantee to rank 'proven'.
+    c = ProcessContract(
+        face={'inputs': {'mass': 'float'}, 'outputs': {'mass': 'float'}},
+        amendments=[Amendment(op='narrow', detail={'condition': {
+            'kind': 'post', 'name': 'cons', 'expr': 'outputs.mass >= 0', 'tol': 0.0,
+            'trust': 'proven'}})])  # no proof
+    report = audit_contract(object(), c)
+    assert not report.ok  # still flagged
+    assert report.trust_floor == trust_rank('axiom')  # credited only as axiom
+
+
+def test_proven_with_proof_sets_trust_floor():
+    c = ensures(ProcessContract(face={'inputs': {'mass': 'float'}, 'outputs': {'mass': 'float'}}),
+                'outputs.mass >= 0', name='nn', trust='proven', proof='kani:k')
+    report = audit_contract(object(), c)
+    assert report.ok and not [f for f in report.findings if f.severity == 'error']
+    assert report.trust_floor == trust_rank('proven')
+
+
+def test_trust_floor_is_none_without_guarantees():
+    c = requires(ProcessContract(face={'inputs': {'mass': 'float'}, 'outputs': {'mass': 'float'}}),
+                 'inputs.mass > 0')  # a pre, not a guarantee
+    report = audit_contract(object(), c)
+    assert report.trust_floor is None
+
+
+def test_old_new_paths_audit_clean():
+    c = ProcessContract(face={'inputs': {'counts': 'float'}, 'outputs': {'counts': 'float'}})
+    c = ensures(c, 'sum(outputs.counts.new) == sum(inputs.counts.old)', name='cons')
+    report = audit_contract(object(), c)
+    assert not [f for f in report.findings if f.code == 'unknown_port']
