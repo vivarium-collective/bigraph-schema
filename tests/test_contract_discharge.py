@@ -4,6 +4,7 @@ import pytest
 
 from bigraph_schema.contract_discharge import (
     as_atom, interval_of, interval_subset, Atom,
+    implies, discharge, DischargeResult,
 )
 
 
@@ -40,3 +41,55 @@ def test_interval_subset_basic():
     # [0, inf) ⊄ [5, inf)
     assert not interval_subset(interval_of(as_atom('state.s >= 0')),
                                interval_of(as_atom('state.s >= 5')))
+
+
+def test_implies_identity_and_bounds():
+    assert implies('state.s >= 0', 'state.s >= 0')          # identical
+    assert implies('state.s >= 5', 'state.s >= 0')          # stronger lower bound
+    assert not implies('state.s >= 0', 'state.s >= 5')      # weaker cannot
+    assert implies('state.s <= 5', 'state.s <= 10')         # upper subsumption
+    assert not implies('state.s <= 10', 'state.s <= 5')
+
+
+def test_implies_strictness_at_endpoint():
+    assert implies('state.s > 5', 'state.s >= 5')           # s>5 ⟹ s>=5
+    assert not implies('state.s >= 5', 'state.s > 5')       # s>=5 ⊭ s>5 (fails at 5)
+
+
+def test_implies_equality_and_direction_and_variable():
+    assert implies('state.s == 5', 'state.s >= 0')          # point in range
+    assert not implies('state.s >= 0', 'state.s <= 10')     # opposite direction
+    assert not implies('state.s >= 0', 'state.t >= 0')      # different path
+
+
+def test_implies_reducer_must_match():
+    assert implies('all(outputs.x >= 5)', 'all(outputs.x >= 0)')
+    assert not implies('all(outputs.x >= 5)', 'outputs.x >= 0')   # all vs bare: different key
+
+
+def test_implies_structural_identity_for_non_interval():
+    assert implies('state.s != 0', 'state.s != 0')          # identical != discharges
+    assert not implies('state.s != 0', 'state.s != 1')      # not shown
+
+
+def test_discharge_aggregate_reports_undischarged():
+    r = discharge(['state.s >= 5'], ['state.s >= 0', 'state.s <= 10'])
+    assert isinstance(r, DischargeResult)
+    assert r.discharged == ['state.s >= 0']
+    assert [u['expr'] for u in r.undischarged] == ['state.s <= 10']
+    assert all('why' in u for u in r.undischarged)
+    assert r.ok is False
+
+
+def test_discharge_all_met_is_ok():
+    r = discharge(['state.s >= 5', 'state.s <= 8'], ['state.s >= 0', 'state.s <= 10'])
+    assert r.ok is True and r.undischarged == []
+
+
+def test_lemma_hook_discharges_otherwise_undischarged():
+    # A lemma connecting a conservation ensures to a non-negativity requires.
+    def conserve_implies_nonneg(producer_exprs, consumer_expr):
+        return ('sum(' in ' '.join(producer_exprs)) and consumer_expr == 'state.s >= 0'
+    assert not implies('sum(outputs.s) == 100', 'state.s >= 0')
+    r = discharge(['sum(outputs.s) == 100'], ['state.s >= 0'], lemmas=[conserve_implies_nonneg])
+    assert r.ok is True

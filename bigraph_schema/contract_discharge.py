@@ -140,3 +140,60 @@ def interval_subset(a, b):
     lower_ok = a.lo > b.lo or (a.lo == b.lo and (b.lo_closed or not a.lo_closed))
     upper_ok = a.hi < b.hi or (a.hi == b.hi and (b.hi_closed or not a.hi_closed))
     return lower_ok and upper_ok
+
+
+#: Registered lemmas: ``fn(producer_exprs: list[str], consumer_expr: str) -> bool``.
+#: A lemma asserts a domain fact the interval fragment can't see (e.g. "a conserved
+#: total is bounded"); it must be SOUND — a wrong lemma makes the audit lie.
+_LEMMAS: list = []
+
+
+def register_lemma(fn):
+    """Register a sound discharge lemma consulted when interval reasoning cannot
+    show an obligation. Returns ``fn`` (usable as a decorator)."""
+    _LEMMAS.append(fn)
+    return fn
+
+
+def implies(producer_expr, consumer_expr, *, lemmas=None):
+    """True iff the producer's condition entails the consumer's — by structural
+    identity, by interval containment on the same ``(reducer, path)``, or by a
+    lemma. Sound but incomplete: ``False`` means *not shown*, not *false*."""
+    pe, ce = _as_expr(producer_expr), _as_expr(consumer_expr)
+    if pe is not None and ce is not None and pe == ce:
+        return True
+    pa, ca = as_atom(producer_expr), as_atom(consumer_expr)
+    if pa is not None and ca is not None and pa.key == ca.key:
+        if interval_subset(interval_of(pa), interval_of(ca)):
+            return True
+    effective = _LEMMAS if lemmas is None else lemmas
+    return any(fn([producer_expr], consumer_expr) for fn in effective)
+
+
+@dataclass
+class DischargeResult:
+    """Per-obligation outcome of a discharge check."""
+    discharged: list
+    undischarged: list   # [{'expr': str, 'why': str}]
+    ok: bool
+
+
+def discharge(producer_exprs, consumer_exprs, *, lemmas=None):
+    """Try to discharge every consumer ``requires`` against the producer's
+    ``ensures`` (any one producer condition may discharge a consumer condition),
+    then the lemmas (which see all producer conditions at once). Returns a
+    :class:`DischargeResult`; undischarged obligations carry a reason, never
+    dropped."""
+    effective = _LEMMAS if lemmas is None else lemmas
+    discharged, undischarged = [], []
+    for consumer in consumer_exprs:
+        if any(implies(p, consumer, lemmas=[]) for p in producer_exprs) \
+                or any(fn(producer_exprs, consumer) for fn in effective):
+            discharged.append(consumer)
+        else:
+            why = ('not a single-comparison interval atom; no identity or lemma match'
+                   if as_atom(consumer) is None
+                   else 'no producer ensures entails it (interval/identity/lemma)')
+            undischarged.append({'expr': consumer, 'why': why})
+    return DischargeResult(discharged=discharged, undischarged=undischarged,
+                           ok=not undischarged)
