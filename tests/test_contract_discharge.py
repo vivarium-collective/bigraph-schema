@@ -1,9 +1,7 @@
 """Layer 1a: the sound-but-incomplete discharge engine — does a producer's
 ensures entail a consumer's requires, over the frozen Expr trees, no SMT."""
-import pytest
-
 from bigraph_schema.contract_discharge import (
-    as_atom, interval_of, interval_subset, Atom,
+    as_atom, interval_of, interval_subset,
     implies, discharge, DischargeResult,
     audit_wiring, WiringReport,
 )
