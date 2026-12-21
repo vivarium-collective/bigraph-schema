@@ -209,3 +209,65 @@ def discharge(producer_exprs, consumer_exprs, *, lemmas=None):
             undischarged.append({'expr': consumer, 'why': why})
     return DischargeResult(discharged=discharged, undischarged=undischarged,
                            ok=not undischarged)
+
+
+@dataclass
+class StoreOutcome:
+    """Per-store result of the wiring audit."""
+    store: str
+    discharged: list        # consumer requires entailed by the producers
+    undischarged: list      # [{'expr', 'why', 'outcome'}]
+
+
+@dataclass
+class WiringReport:
+    """The wire-discharge audit of a whole composite's shared stores."""
+    stores: list                 # [StoreOutcome]
+    composite_requires: list     # undischarged bridge-input obligations, pulled up
+    findings: list               # flat [{store, expr, outcome, severity, why}]
+    ok: bool                     # no error-severity finding
+
+
+def audit_wiring(stores, *, bridge_inputs=(), lemmas=None):
+    """Audit a composite's wiring: for each shared store, discharge its consumers'
+    ``requires`` against its producers' ``ensures`` (both already restricted to that
+    store), and classify every undischarged obligation into one of three outcomes:
+
+    - ``composition_error`` — the store is written by a producer inside the composite
+      but that producer's ``ensures`` does not entail the consumer's ``requires``
+      (severity error: parts wired together whose guarantees don't meet assumptions);
+    - ``composite_precondition`` — the store is a bridge input, so the obligation is
+      the environment's to meet; it is pulled up into ``composite_requires`` (not an
+      error — this is how a composite's own ``requires`` is derived);
+    - ``unfed_input`` — no producer writes the store and it is not a bridge input
+      (severity error: a dangling required input, now with a reason).
+
+    ``stores`` maps a store name to ``{'producers': [ensures-exprs], 'consumers':
+    [requires-exprs]}``. Pure; sound-but-incomplete (it inherits :func:`discharge`)."""
+    bridge = set(bridge_inputs)
+    store_outcomes, findings, composite_requires = [], [], []
+    for name, spec in stores.items():
+        producers = list(spec.get('producers') or [])
+        consumers = list(spec.get('consumers') or [])
+        result = discharge(producers, consumers, lemmas=lemmas)
+        for expr in result.discharged:
+            findings.append({'store': name, 'expr': expr, 'outcome': 'discharged',
+                             'severity': 'info', 'why': 'entailed by a producer ensures'})
+        undischarged = []
+        for item in result.undischarged:
+            expr, why = item['expr'], item['why']
+            if producers:
+                outcome, severity = 'composition_error', 'error'
+            elif name in bridge:
+                outcome, severity = 'composite_precondition', 'info'
+                composite_requires.append(expr)
+            else:
+                outcome, severity = 'unfed_input', 'error'
+            findings.append({'store': name, 'expr': expr, 'outcome': outcome,
+                             'severity': severity, 'why': why})
+            undischarged.append({'expr': expr, 'why': why, 'outcome': outcome})
+        store_outcomes.append(StoreOutcome(store=name, discharged=list(result.discharged),
+                                           undischarged=undischarged))
+    ok = not any(f['severity'] == 'error' for f in findings)
+    return WiringReport(stores=store_outcomes, composite_requires=composite_requires,
+                        findings=findings, ok=ok)

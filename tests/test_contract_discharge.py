@@ -5,6 +5,7 @@ import pytest
 from bigraph_schema.contract_discharge import (
     as_atom, interval_of, interval_subset, Atom,
     implies, discharge, DischargeResult,
+    audit_wiring, WiringReport,
 )
 
 
@@ -106,3 +107,33 @@ def test_lemma_hook_discharges_otherwise_undischarged():
     assert not implies('sum(outputs.s) == 100', 'state.s >= 0')
     r = discharge(['sum(outputs.s) == 100'], ['state.s >= 0'], lemmas=[conserve_implies_nonneg])
     assert r.ok is True
+
+
+def test_audit_wiring_three_outcomes_end_to_end():
+    stores = {
+        # internal store, producer entails consumer → discharged
+        'x': {'producers': ['store.x >= 5'], 'consumers': ['store.x >= 0']},
+        # internal store, producer does NOT entail consumer → composition_error
+        'z': {'producers': ['store.z <= 10'], 'consumers': ['store.z <= 5']},
+        # bridge input, no producer → composite_precondition (pulled up)
+        'y': {'producers': [], 'consumers': ['store.y > 0']},
+        # no producer, not a bridge → unfed_input
+        'w': {'producers': [], 'consumers': ['store.w >= 1']},
+    }
+    r = audit_wiring(stores, bridge_inputs={'y'})
+    assert isinstance(r, WiringReport)
+    assert r.ok is False  # z and w are errors
+
+    def outcome(store, expr):
+        return next(f['outcome'] for f in r.findings if f['store'] == store and f['expr'] == expr)
+
+    assert outcome('x', 'store.x >= 0') == 'discharged'
+    assert outcome('z', 'store.z <= 5') == 'composition_error'
+    assert outcome('y', 'store.y > 0') == 'composite_precondition'
+    assert outcome('w', 'store.w >= 1') == 'unfed_input'
+
+    # the bridge-input obligation is pulled up as the composite's own requires
+    assert 'store.y > 0' in r.composite_requires
+    # errors are exactly z and w
+    errs = {(f['store'], f['outcome']) for f in r.findings if f['severity'] == 'error'}
+    assert errs == {('z', 'composition_error'), ('w', 'unfed_input')}
