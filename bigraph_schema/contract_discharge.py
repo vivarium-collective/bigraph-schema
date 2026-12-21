@@ -154,6 +154,109 @@ def interval_subset(a, b):
     return lower_ok and upper_ok
 
 
+def interval_intersect(a, b):
+    """The intersection ``a ∩ b`` — the strongest interval both constrain to
+    (used to combine one writer's several atoms on the same key)."""
+    if a.lo > b.lo:
+        lo, lo_closed = a.lo, a.lo_closed
+    elif b.lo > a.lo:
+        lo, lo_closed = b.lo, b.lo_closed
+    else:
+        lo, lo_closed = a.lo, (a.lo_closed and b.lo_closed)
+    if a.hi < b.hi:
+        hi, hi_closed = a.hi, a.hi_closed
+    elif b.hi < a.hi:
+        hi, hi_closed = b.hi, b.hi_closed
+    else:
+        hi, hi_closed = a.hi, (a.hi_closed and b.hi_closed)
+    return Interval(lo, lo_closed, hi, hi_closed)
+
+
+def interval_hull(a, b):
+    """The smallest interval containing both ``a`` and ``b`` (their union hull) —
+    the weakest interval both constraints satisfy."""
+    if a.lo < b.lo:
+        lo, lo_closed = a.lo, a.lo_closed
+    elif b.lo < a.lo:
+        lo, lo_closed = b.lo, b.lo_closed
+    else:
+        lo, lo_closed = a.lo, (a.lo_closed or b.lo_closed)
+    if a.hi > b.hi:
+        hi, hi_closed = a.hi, a.hi_closed
+    elif b.hi > a.hi:
+        hi, hi_closed = b.hi, b.hi_closed
+    else:
+        hi, hi_closed = a.hi, (a.hi_closed or b.hi_closed)
+    return Interval(lo, lo_closed, hi, hi_closed)
+
+
+def _interval_to_exprs(key, iv):
+    """Render an interval back to ≤2 atom expression strings on ``key`` — a point
+    interval as ``==``, otherwise a lower and/or upper bound; the whole real line
+    as ``[]`` (no constraint)."""
+    reducer, path = key
+    dotted = '.'.join(path)
+
+    def render(op, bound):
+        if reducer is None:
+            return f"{dotted} {op} {bound}"
+        if reducer in _QUANTIFIERS:
+            return f"{reducer}({dotted} {op} {bound})"
+        return f"{reducer}({dotted}) {op} {bound}"
+
+    if iv.lo == iv.hi and iv.lo_closed and iv.hi_closed:
+        return [render('==', iv.lo)]
+    out = []
+    if iv.lo > -math.inf:
+        out.append(render('>=' if iv.lo_closed else '>', iv.lo))
+    if iv.hi < math.inf:
+        out.append(render('<=' if iv.hi_closed else '<', iv.hi))
+    return out
+
+
+def meet(writer_expr_lists):
+    """The weakest guarantee that **every** writer satisfies — the derived ensures
+    when several edges write one store. Per atom key present in *every* writer, hull
+    each writer's interval (its own atoms on that key intersected first); a key absent
+    from any writer is dropped, and a non-atom guarantee is kept only when it (tol-free)
+    appears in every writer. Sound under-claim: never asserts a guarantee some writer
+    does not make."""
+    if not writer_expr_lists:
+        return []
+    per_writer_keys = []
+    per_writer_nonatoms = []
+    for exprs in writer_expr_lists:
+        keyed: dict = {}
+        nonatoms = set()
+        for expr in exprs:
+            atom = as_atom(expr)
+            if atom is None:
+                node = _as_expr(expr)
+                if node is not None and not _mentions_tol(node):
+                    nonatoms.add(expr)
+                continue
+            iv = interval_of(atom)
+            keyed[atom.key] = interval_intersect(keyed[atom.key], iv) if atom.key in keyed else iv
+        per_writer_keys.append(keyed)
+        per_writer_nonatoms.append(nonatoms)
+
+    common_keys = set(per_writer_keys[0])
+    for keyed in per_writer_keys[1:]:
+        common_keys &= set(keyed)
+    out = []
+    for key in common_keys:
+        hull = per_writer_keys[0][key]
+        for keyed in per_writer_keys[1:]:
+            hull = interval_hull(hull, keyed[key])
+        out.extend(_interval_to_exprs(key, hull))
+
+    common_nonatoms = set(per_writer_nonatoms[0])
+    for nonatoms in per_writer_nonatoms[1:]:
+        common_nonatoms &= nonatoms
+    out.extend(common_nonatoms)
+    return sorted(out)
+
+
 #: Registered lemmas: ``fn(producer_exprs: list[str], consumer_expr: str) -> bool``.
 #: A lemma asserts a domain fact the interval fragment can't see (e.g. "a conserved
 #: total is bounded"); it must be SOUND — a wrong lemma makes the audit lie.
