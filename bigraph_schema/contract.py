@@ -227,6 +227,11 @@ def _as_amendment(amendment):
 
 CONDITION_KINDS = frozenset({'invariant', 'pre', 'post', 'validity'})
 
+# Runtime postconditions may relate output-after to input-before with the ``.old`` /
+# ``.new`` path suffix convention — e.g. ``sum(outputs.counts.new) == sum(inputs.counts.old)``.
+# These parse as ordinary path segments and the audit resolves the port from the
+# segment after the root, so the trailing ``.old`` / ``.new`` needs no special casing.
+
 #: How strongly a condition's guarantee is backed, lowest → highest. ``axiom`` is
 #: merely asserted (an FFI/solver boundary, or a hand-authored claim);
 #: ``validated`` is cross-checked empirically (e.g. a study Test); ``runtime_checked``

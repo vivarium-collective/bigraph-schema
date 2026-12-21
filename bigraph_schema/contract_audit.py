@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from bigraph_schema.contract_expr import parse, names_in, ExprError
+from bigraph_schema.contract import trust_rank as _trust_rank
 
 try:
     from bigraph_schema.units import units as _unit_registry  # the shared pint registry
@@ -30,6 +31,10 @@ class AuditReport:
     ok: bool
     findings: list = field(default_factory=list)
     grade: float | None = None   # optional completeness/sufficiency grade in [0, 1]
+    # The weakest trust rank among the contract's guarantees (post / invariant
+    # conditions); None when it makes none. Lets a composite take the minimum trust
+    # along a chain — the proven-solver payoff is only as strong as its weakest link.
+    trust_floor: int | None = None
 
 def _port_constrained(port_type) -> bool:
     if isinstance(port_type, dict):
@@ -69,6 +74,13 @@ def audit_face(core, face, *, conditions=None) -> list:
     for predicate in (conditions or []):
         name = predicate.get('name', '?')
         expr = predicate.get('expr')
+        # Honesty guardrail: a condition may not claim it is proven without naming
+        # the proof. narrow_condition blocks this at authoring; this catches a
+        # condition that reached the audit another way (deserialized, hand-built).
+        proof = predicate.get('proof')
+        if predicate.get('trust') == 'proven' and not (isinstance(proof, str) and proof.strip()):
+            findings.append(Finding('error', 'unsubstantiated_proof', f'condition:{name}',
+                                    "trust='proven' without a proof reference"))
         if not expr:
             findings.append(Finding('error', 'malformed_condition', f'condition:{name}', 'condition has no expr'))
             continue
@@ -112,4 +124,8 @@ def audit_contract(core, contract) -> AuditReport:
     findings = audit_face(core, contract.face or {}, conditions=contract.conditions())
     grade = completeness(contract)
     findings.append(Finding('info', 'completeness', 'contract', f'completeness grade {grade:.2f}'))
-    return AuditReport(ok=not any(f.severity == 'error' for f in findings), findings=findings, grade=grade)
+    guarantees = contract.conditions(kind='post') + contract.conditions(kind='invariant')
+    trust_floor = (min(_trust_rank(g.get('trust')) for g in guarantees)
+                   if guarantees else None)
+    return AuditReport(ok=not any(f.severity == 'error' for f in findings),
+                       findings=findings, grade=grade, trust_floor=trust_floor)
