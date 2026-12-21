@@ -64,6 +64,17 @@ def _as_expr(expr):
         return None
 
 
+def _literal_value(node):
+    """The numeric value of a literal node, including a negated literal
+    (``-5`` parses as ``neg(lit 5)``); ``None`` for a non-literal or a bool."""
+    if node.kind == 'lit' and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return float(node.value)
+    if node.kind == 'neg' and node.args:
+        inner = _literal_value(node.args[0])
+        return None if inner is None else -inner
+    return None
+
+
 def _value_side(node):
     """Return ``(reducer, path)`` for a value-side node, or ``None`` if it is not a
     bare path or a ``sum/min/max/abs`` of one."""
@@ -86,11 +97,12 @@ def _atom_from_cmp(node, *, reducer_override=None):
     if op == '!=':
         return None
     left, right = node.args
-    # Identify the literal side; normalize so the path is on the left.
-    if right.kind == 'lit' and isinstance(right.value, (int, float)) and not isinstance(right.value, bool):
-        value_node, bound = left, float(right.value)
-    elif left.kind == 'lit' and isinstance(left.value, (int, float)) and not isinstance(left.value, bool):
-        value_node, bound, op = right, float(left.value), _FLIP[op]
+    # Identify the literal side (incl. a negated literal); normalize path to the left.
+    right_val, left_val = _literal_value(right), _literal_value(left)
+    if right_val is not None:
+        value_node, bound = left, right_val
+    elif left_val is not None:
+        value_node, bound, op = right, left_val, _FLIP[op]
     else:
         return None
     vs = _value_side(value_node)

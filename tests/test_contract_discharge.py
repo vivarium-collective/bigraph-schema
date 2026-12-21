@@ -51,6 +51,19 @@ def test_implies_identity_and_bounds():
     assert not implies('state.s <= 10', 'state.s <= 5')
 
 
+def test_as_atom_negative_literal_bounds():
+    a = as_atom('state.s >= -5')
+    assert a is not None and a.op == '>=' and a.bound == -5.0
+    b = as_atom('-5 <= state.s')   # negative literal, flipped
+    assert b is not None and b.op == '>=' and b.bound == -5.0
+
+
+def test_implies_with_negative_bounds():
+    assert implies('state.s >= -5', 'state.s >= -10')       # -5 ≥ -10 → tighter
+    assert not implies('state.s >= -10', 'state.s >= -5')
+    assert implies('outputs.x >= -1e-9', 'outputs.x >= -1.0')  # tolerance band
+
+
 def test_implies_strictness_at_endpoint():
     assert implies('state.s > 5', 'state.s >= 5')           # s>5 ⟹ s>=5
     assert not implies('state.s >= 5', 'state.s > 5')       # s>=5 ⊭ s>5 (fails at 5)
