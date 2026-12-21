@@ -167,12 +167,26 @@ def register_lemma(fn):
     return fn
 
 
+def _mentions_tol(node):
+    """True if the Expr references the bare ``tol`` symbol — a per-condition free
+    variable (each condition supplies its own numeric ``tol``), so two conditions
+    that both mention it are not necessarily the same constraint."""
+    if node is None:
+        return False
+    if node.kind == 'name' and node.value == ('tol',):
+        return True
+    return any(_mentions_tol(arg) for arg in node.args)
+
+
 def implies(producer_expr, consumer_expr, *, lemmas=None):
     """True iff the producer's condition entails the consumer's — by structural
     identity, by interval containment on the same ``(reducer, path)``, or by a
     lemma. Sound but incomplete: ``False`` means *not shown*, not *false*."""
     pe, ce = _as_expr(producer_expr), _as_expr(consumer_expr)
-    if pe is not None and ce is not None and pe == ce:
+    # Structural identity is sound only for expressions with no free per-condition
+    # symbol: two identical ``>= -tol`` conditions can carry different numeric tol,
+    # so identity must not discharge a tol-bearing expression (resolve tol first).
+    if pe is not None and ce is not None and pe == ce and not _mentions_tol(pe):
         return True
     pa, ca = as_atom(producer_expr), as_atom(consumer_expr)
     if pa is not None and ca is not None and pa.key == ca.key:

@@ -109,6 +109,14 @@ def test_lemma_hook_discharges_otherwise_undischarged():
     assert r.ok is True
 
 
+def test_tol_is_free_per_condition_not_shared_constant():
+    # `tol` is a per-condition free symbol (each condition supplies its own numeric
+    # tol), so two syntactically-identical `>= -tol` conditions are NOT the same
+    # constraint — structural identity must not discharge them.
+    assert not implies('state.s >= -tol', 'state.s >= -tol')
+    assert discharge(['state.s >= -tol'], ['state.s >= -tol']).ok is False
+
+
 def test_audit_wiring_three_outcomes_end_to_end():
     stores = {
         # internal store, producer entails consumer → discharged
