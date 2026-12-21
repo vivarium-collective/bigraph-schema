@@ -219,12 +219,32 @@ def _as_amendment(amendment):
 
 CONDITION_KINDS = frozenset({'invariant', 'pre', 'post', 'validity'})
 
+#: How strongly a condition's guarantee is backed, lowest → highest. ``axiom`` is
+#: merely asserted (an FFI/solver boundary, or a hand-authored claim);
+#: ``validated`` is cross-checked empirically (e.g. a study Test); ``runtime_checked``
+#: is enforced at every update (Layer 3); ``proven`` is statically proven (Kani /
+#: Creusot) and must carry a ``proof`` reference. A condition stores ``trust`` only
+#: when it is authored with one; an absent ``trust`` is read as ``axiom`` (the floor).
+TRUST_LEVELS = ('axiom', 'validated', 'runtime_checked', 'proven')
+_TRUST_RANK = {level: rank for rank, level in enumerate(TRUST_LEVELS)}
 
-def narrow_condition(contract, kind, expr, *, name=None, tol=0.0):
+
+def trust_rank(level):
+    """The lattice rank of a trust ``level`` (``None`` / unknown → the ``axiom``
+    floor), so trust can be compared and a composite's floor taken as a minimum."""
+    return _TRUST_RANK.get(level, 0)
+
+
+def narrow_condition(contract, kind, expr, *, name=None, tol=0.0, trust=None, proof=None):
     """Return a NEW contract with one declarative condition added as a narrow
     amendment (``detail['condition']``). ``kind`` in ``CONDITION_KINDS``; ``expr``
     is parsed now so a typo fails at authoring. Does not touch the callable
-    admit-path predicates."""
+    admit-path predicates.
+
+    ``trust`` (optional) records how strongly the condition's guarantee is backed
+    (see :data:`TRUST_LEVELS`); it is stored only when given (absent ⇒ ``axiom``).
+    A ``trust='proven'`` claim is malformed without a non-empty ``proof`` reference
+    — the honesty guardrail that keeps "proven" from being decorative."""
     if kind not in CONDITION_KINDS:
         raise ValueError(f'unknown condition kind {kind!r}; use one of {sorted(CONDITION_KINDS)}')
     try:
@@ -233,7 +253,15 @@ def narrow_condition(contract, kind, expr, *, name=None, tol=0.0):
         raise ValueError(f'invalid {kind} expression {expr!r}: {error}') from None
     if not isinstance(tol, (int, float)) or tol < 0:
         raise ValueError(f'tol must be a non-negative number, got {tol!r}')
+    if trust is not None and trust not in TRUST_LEVELS:
+        raise ValueError(f'unknown trust level {trust!r}; use one of {list(TRUST_LEVELS)}')
+    if trust == 'proven' and not (isinstance(proof, str) and proof.strip()):
+        raise ValueError("trust='proven' requires a non-empty proof reference")
     condition = {'kind': kind, 'name': name or f'{kind}_{len(contract.amendments)}', 'expr': expr, 'tol': tol}
+    if trust is not None:
+        condition['trust'] = trust
+    if proof is not None:
+        condition['proof'] = proof
     return amend(contract, Amendment(op='narrow', detail={'condition': condition}))
 
 

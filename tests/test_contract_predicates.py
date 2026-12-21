@@ -1,9 +1,43 @@
 import pytest
-from bigraph_schema.contract import ProcessContract, Amendment, narrow_condition
+from bigraph_schema.contract import (
+    ProcessContract, Amendment, narrow_condition,
+    TRUST_LEVELS, trust_rank,
+)
 
 
 def _base():
     return ProcessContract(face={'inputs': {'mass': 'float'}, 'outputs': {'mass': 'float'}})
+
+
+def test_trust_lattice_order():
+    assert trust_rank('axiom') < trust_rank('validated') < trust_rank('runtime_checked') < trust_rank('proven')
+    # absent / unknown trust is treated as the floor (axiom)
+    assert trust_rank(None) == trust_rank('axiom')
+    assert set(TRUST_LEVELS) == {'axiom', 'validated', 'runtime_checked', 'proven'}
+
+
+def test_unknown_trust_rejected():
+    with pytest.raises(ValueError):
+        narrow_condition(_base(), 'post', 'outputs.mass >= 0', trust='pinky-promise')
+
+
+def test_proven_without_proof_rejected():
+    with pytest.raises(ValueError):
+        narrow_condition(_base(), 'post', 'outputs.mass >= 0', trust='proven')
+
+
+def test_proven_with_proof_is_stored():
+    c = narrow_condition(_base(), 'post', 'outputs.mass >= 0', name='nn',
+                         trust='proven', proof='kani:conserves')
+    cond = c.conditions(kind='post')[0]
+    assert cond['trust'] == 'proven' and cond['proof'] == 'kani:conserves'
+
+
+def test_trust_absent_is_backcompat_no_key():
+    # A condition authored without trust carries no trust/proof key (axiom implied).
+    c = narrow_condition(_base(), 'pre', 'inputs.mass > 0')
+    cond = c.conditions(kind='pre')[0]
+    assert 'trust' not in cond and 'proof' not in cond
 
 
 def test_add_invariant_is_monotone_and_readable_by_kind():
