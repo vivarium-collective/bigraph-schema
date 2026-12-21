@@ -141,6 +141,14 @@ class ProcessContract:
                     out.append(condition)
         return out
 
+    def requires_conditions(self):
+        """The ``requires`` (pre) conditions — obligations a caller must meet."""
+        return self.conditions(kind='pre')
+
+    def ensures_conditions(self):
+        """The ``ensures`` (post) conditions — guarantees the process makes."""
+        return self.conditions(kind='post')
+
     def to_dict(self):
         """Return a JSON-safe plain-``dict`` representation."""
         result = asdict(self)
@@ -263,6 +271,34 @@ def narrow_condition(contract, kind, expr, *, name=None, tol=0.0, trust=None, pr
     if proof is not None:
         condition['proof'] = proof
     return amend(contract, Amendment(op='narrow', detail={'condition': condition}))
+
+
+# ── Rattle-style authoring vocabulary over the condition kinds ──────────────
+# requires → a precondition on inputs (the caller's obligation); ensures → a
+# postcondition on outputs (the process's guarantee); config_requires → a
+# construction-time validity condition on config; invariant → preserved across an
+# update. Each is a thin, kind-fixing wrapper over ``narrow_condition`` and passes
+# ``name`` / ``tol`` / ``trust`` / ``proof`` through, so the whole monotone-amendment
+# + audit machinery is reused (DRY), never duplicated.
+
+def requires(contract, expr, **kw):
+    """Add a ``requires`` precondition (``pre``) — an obligation on the caller."""
+    return narrow_condition(contract, 'pre', expr, **kw)
+
+
+def ensures(contract, expr, **kw):
+    """Add an ``ensures`` postcondition (``post``) — a guarantee on the outputs."""
+    return narrow_condition(contract, 'post', expr, **kw)
+
+
+def config_requires(contract, expr, **kw):
+    """Add a construction-time ``config_requires`` condition (``validity``)."""
+    return narrow_condition(contract, 'validity', expr, **kw)
+
+
+def invariant(contract, expr, **kw):
+    """Add an ``invariant`` condition — preserved across every update."""
+    return narrow_condition(contract, 'invariant', expr, **kw)
 
 
 def amend(contract, amendment):

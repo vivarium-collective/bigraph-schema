@@ -2,6 +2,7 @@ import pytest
 from bigraph_schema.contract import (
     ProcessContract, Amendment, narrow_condition,
     TRUST_LEVELS, trust_rank,
+    requires, ensures, config_requires, invariant,
 )
 
 
@@ -72,3 +73,29 @@ def test_condition_survives_to_dict_round_trip():
 def test_negative_tol_rejected():
     with pytest.raises(ValueError):
         narrow_condition(_base(), 'invariant', 'inputs.mass > 0', tol=-1)
+
+
+def test_ensures_maps_to_post_and_carries_trust():
+    c = ensures(_base(), 'sum(outputs.mass) == sum(inputs.mass)', name='cons',
+                trust='proven', proof='kani:k')
+    post = c.conditions(kind='post')
+    assert len(post) == 1 and post[0]['name'] == 'cons'
+    assert post[0]['trust'] == 'proven' and post[0]['proof'] == 'kani:k'
+
+
+def test_requires_ensures_readers_do_not_cross_kinds():
+    c = requires(_base(), 'inputs.mass > 0', name='pos')
+    c = ensures(c, 'outputs.mass >= 0', name='nn')
+    reqs = c.requires_conditions()
+    ens = c.ensures_conditions()
+    assert [r['name'] for r in reqs] == ['pos']
+    assert [e['name'] for e in ens] == ['nn']
+    assert all(r['kind'] == 'pre' for r in reqs)
+    assert all(e['kind'] == 'post' for e in ens)
+
+
+def test_config_requires_maps_to_validity_and_invariant_maps_to_invariant():
+    c = config_requires(_base(), 'config.dt > 0', name='dt')
+    c = invariant(c, 'outputs.mass >= 0', name='nn')
+    assert [v['name'] for v in c.conditions(kind='validity')] == ['dt']
+    assert [i['name'] for i in c.conditions(kind='invariant')] == ['nn']
