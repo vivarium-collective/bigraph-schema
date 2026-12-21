@@ -1,7 +1,9 @@
 """
-========
+
+
 Contract
-========
+
+
 
 A ``ProcessContract`` is a structured, mathematically-legible *superset* of the
 existing :attr:`bigraph_schema.edge.Edge.description` convention. ``description``
@@ -43,7 +45,7 @@ _MATH_RE = re.compile(r"[=~≈←≥≤∑∏]|\b(?:" + _DIST_NAMES + r")\b")
 #: Documentary fields — ``annotate`` may touch these and nothing else.
 ANNOTATABLE = (
     'summary', 'description', 'inputs', 'outputs', 'config',
-    'math', 'symbols', 'assumptions', 'references')
+    'math', 'symbols', 'assumptions', 'references', 'cost')
 
 
 class AmendmentError(Exception):
@@ -115,6 +117,7 @@ class ProcessContract:
     references: list = field(default_factory=list)
     face: dict = field(default_factory=lambda: {'inputs': {}, 'outputs': {}})
     amendments: list = field(default_factory=list)
+    cost: dict = field(default_factory=dict)  # performance profile; see annotate_cost
 
     def face_ports(self, direction):
         """The typed core's ports for ``'inputs'`` or ``'outputs'``."""
@@ -304,6 +307,16 @@ def config_requires(contract, expr, **kw):
 def invariant(contract, expr, **kw):
     """Add an ``invariant`` condition — preserved across every update."""
     return narrow_condition(contract, 'invariant', expr, **kw)
+
+
+def annotate_cost(contract, **fields):
+    """Return a NEW contract with a performance profile merged into ``cost`` — an
+    ``annotate`` amendment (metadata only; does not change admissibility). Typical
+    fields: ``per_step_seconds`` (float), ``complexity`` (str, e.g. ``'O(n**2)'``),
+    ``scales_with`` (str), ``parallelizable`` (bool), ``releases_gil`` (bool). Cost is
+    not a truth-valued condition: it composes by SUM along a composite's dataflow, not
+    by discharge, so it lives here rather than in requires/ensures."""
+    return amend(contract, Amendment(op='annotate', detail={'cost': dict(fields)}))
 
 
 def amend(contract, amendment):
