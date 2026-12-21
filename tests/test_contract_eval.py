@@ -40,3 +40,26 @@ def test_old_and_new_paths():
 def test_absent_path_raises_evalerror():
     with pytest.raises(EvalError):
         evaluate('inputs.x >= 0', {})
+
+
+def test_malformed_or_empty_expr_raises_evalerror_not_bare_exprerror():
+    # a runtime enforcer catches EvalError to skip; a parse failure must surface as
+    # EvalError (not its parent ExprError), so it is skipped rather than crashing a run.
+    with pytest.raises(EvalError):
+        evaluate('', {})
+    with pytest.raises(EvalError):
+        evaluate('inputs.x ++', {})
+
+
+def test_numpy_array_port_is_treated_elementwise():
+    np = pytest.importorskip('numpy')
+    env = {('outputs', 'm'): np.array([0.0, 1.0, 2.0])}
+    assert evaluate('all(outputs.m >= 0)', env) is True
+    # a bare comparison over an array yields an elementwise list (sized), never a
+    # bare ndarray that would make bool() ambiguous downstream
+    result = evaluate('outputs.m >= 0', env)
+    assert isinstance(result, list) and all(result)
+    # reducers actually reduce an array (a numpy scalar is truthy, as the enforcer's
+    # bool() coercion expects)
+    assert bool(evaluate('sum(outputs.m) == 3', env))
+    assert not bool(evaluate('sum(outputs.m) == 5', env))

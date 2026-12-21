@@ -85,7 +85,14 @@ _COMPARE = {'==': _operator.eq, '!=': _operator.ne, '<': _operator.lt,
 
 
 def _is_seq(value):
-    return isinstance(value, (list, tuple))
+    """A sized value to broadcast/reduce elementwise — list, tuple, or an array-like
+    (e.g. a numpy ndarray), but never a string, bytes, or mapping. Avoids importing
+    numpy: anything with ``__len__`` that is not a scalar wrapper counts."""
+    if isinstance(value, (str, bytes, dict)):
+        return False
+    if isinstance(value, (list, tuple)):
+        return True
+    return hasattr(value, '__len__')
 
 
 def _broadcast(left, right, fn):
@@ -147,12 +154,14 @@ def evaluate(expr, env, *, tol=0.0):
     or sequences. Returns the value (a bool for a comparison/quantifier). Raises
     :class:`EvalError` when it cannot be evaluated (absent path, bad shape); never
     uses ``eval``/``exec``."""
-    node = expr if isinstance(expr, Expr) else parse(expr)
     try:
+        node = expr if isinstance(expr, Expr) else parse(expr)
         return _eval(node, env, tol)
     except EvalError:
         raise
-    except (TypeError, ValueError, KeyError, ZeroDivisionError, IndexError) as error:
+    except (ExprError, TypeError, ValueError, KeyError, ZeroDivisionError, IndexError) as error:
+        # Any failure to evaluate (including a parse error) surfaces as EvalError so a
+        # runtime enforcer's single `except EvalError` skips it rather than crashing.
         raise EvalError(str(error)) from error
 
 
