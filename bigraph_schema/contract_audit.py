@@ -116,6 +116,19 @@ def audit_face(core, face, *, conditions=None) -> list:
     return findings
 
 
+def _credited_trust(condition):
+    """The trust a condition may be CREDITED with for the floor: a ``proven`` claim
+    with no valid proof reference is not credited as proven (it is also flagged
+    ``unsubstantiated_proof``), so the aggregate the design sends up a composite
+    chain can never launder a fabricated guarantee."""
+    trust = condition.get('trust')
+    if trust == 'proven':
+        proof = condition.get('proof')
+        if not (isinstance(proof, str) and proof.strip()):
+            return 'axiom'
+    return trust
+
+
 def audit_contract(core, contract) -> AuditReport:
     """Static audit of a ``ProcessContract``: routes its face + declarative
     conditions through :func:`audit_face`, then appends a completeness grade.
@@ -125,7 +138,7 @@ def audit_contract(core, contract) -> AuditReport:
     grade = completeness(contract)
     findings.append(Finding('info', 'completeness', 'contract', f'completeness grade {grade:.2f}'))
     guarantees = contract.conditions(kind='post') + contract.conditions(kind='invariant')
-    trust_floor = (min(_trust_rank(g.get('trust')) for g in guarantees)
+    trust_floor = (min(_trust_rank(_credited_trust(g)) for g in guarantees)
                    if guarantees else None)
     return AuditReport(ok=not any(f.severity == 'error' for f in findings),
                        findings=findings, grade=grade, trust_floor=trust_floor)

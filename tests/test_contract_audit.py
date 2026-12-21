@@ -105,6 +105,20 @@ def test_proven_without_proof_is_unsubstantiated():
     assert any(f.code == 'unsubstantiated_proof' and f.severity == 'error' for f in report.findings)
 
 
+def test_unsubstantiated_proven_does_not_launder_trust_floor():
+    # trust=proven without a proof is flagged AND must not count as proven in the
+    # floor — the value a composite aggregates up the chain must carry the honesty
+    # signal, not launder a fabricated guarantee to rank 'proven'.
+    c = ProcessContract(
+        face={'inputs': {'mass': 'float'}, 'outputs': {'mass': 'float'}},
+        amendments=[Amendment(op='narrow', detail={'condition': {
+            'kind': 'post', 'name': 'cons', 'expr': 'outputs.mass >= 0', 'tol': 0.0,
+            'trust': 'proven'}})])  # no proof
+    report = audit_contract(object(), c)
+    assert not report.ok  # still flagged
+    assert report.trust_floor == trust_rank('axiom')  # credited only as axiom
+
+
 def test_proven_with_proof_sets_trust_floor():
     c = ensures(ProcessContract(face={'inputs': {'mass': 'float'}, 'outputs': {'mass': 'float'}}),
                 'outputs.mass >= 0', name='nn', trust='proven', proof='kani:k')
