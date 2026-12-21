@@ -1,0 +1,142 @@
+"""Discharge engine (design-by-contract Layer 1a).
+
+Decides, over the frozen ``contract_expr`` trees, whether a producer's ``ensures``
+entails a consumer's ``requires`` — the wire obligation ``p.ensures|_s ⟹ c.requires|_s``
+— without a general SMT solver. Each contract condition in this DSL is a single
+comparison (optionally wrapped in a reducer), so an atom normalizes to
+``(reducer, path, op, bound)`` and entailment is **interval subset** on the same
+``(reducer, path)``, or structural identity, or a registered lemma.
+
+**Sound, not complete:** a false "discharged" is a bug; an atom the engine cannot
+show is reported *undischarged* (left for a human or for runtime), never assumed.
+
+Callers restrict both sides to the shared store first (rewrite ``outputs.<p>`` and
+``inputs.<c>`` to the same path), so here two atoms refer to the same variable iff
+their ``(reducer, path)`` keys are equal. Walking a composite's wiring to produce
+those restricted pairs + the three outcomes (composite-precondition / composition-
+error / unfed-input) is Layer 1b, elsewhere.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+from bigraph_schema.contract_expr import parse as _parse, Expr, ExprError
+
+#: Reducers that wrap the path on the *value* side of a comparison (``sum(x) <= 10``).
+_VALUE_REDUCERS = frozenset({'sum', 'min', 'max', 'abs'})
+#: Reducers that wrap the whole comparison (``all(x >= 0)`` / ``any(...)``).
+_QUANTIFIERS = frozenset({'all', 'any'})
+
+_FLIP = {'<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==', '!=': '!='}
+
+
+@dataclass(frozen=True)
+class Atom:
+    """A normalized single-comparison constraint ``reducer(path) OP bound``
+    (``reducer`` ``None`` for a bare path; ``all``/``any`` for a quantified
+    comparison). Only produced for a comparison of a path to a numeric literal."""
+    reducer: str | None
+    path: tuple
+    op: str
+    bound: float
+
+    @property
+    def key(self):
+        """The variable an atom constrains — two atoms compare iff keys are equal."""
+        return (self.reducer, self.path)
+
+
+@dataclass(frozen=True)
+class Interval:
+    lo: float
+    lo_closed: bool
+    hi: float
+    hi_closed: bool
+
+
+def _as_expr(expr):
+    if isinstance(expr, Expr):
+        return expr
+    try:
+        return _parse(expr)
+    except (ExprError, TypeError):
+        return None
+
+
+def _value_side(node):
+    """Return ``(reducer, path)`` for a value-side node, or ``None`` if it is not a
+    bare path or a ``sum/min/max/abs`` of one."""
+    if node.kind == 'name':
+        return (None, node.value)
+    if node.kind == 'call' and node.op in _VALUE_REDUCERS:
+        inner = node.args[0] if node.args else None
+        if inner is not None and inner.kind == 'name':
+            return (node.op, inner.value)
+    return None
+
+
+def _atom_from_cmp(node, *, reducer_override=None):
+    """Build an :class:`Atom` from a ``cmp`` Expr whose one side is a numeric
+    literal and the other a (reduced) path. ``!=`` and literal-less comparisons
+    return ``None``."""
+    if node.kind != 'cmp':
+        return None
+    op = node.op
+    if op == '!=':
+        return None
+    left, right = node.args
+    # Identify the literal side; normalize so the path is on the left.
+    if right.kind == 'lit' and isinstance(right.value, (int, float)) and not isinstance(right.value, bool):
+        value_node, bound = left, float(right.value)
+    elif left.kind == 'lit' and isinstance(left.value, (int, float)) and not isinstance(left.value, bool):
+        value_node, bound, op = right, float(left.value), _FLIP[op]
+    else:
+        return None
+    vs = _value_side(value_node)
+    if vs is None:
+        return None
+    reducer, path = vs
+    if reducer_override is not None:
+        if reducer is not None:   # e.g. all(sum(x) >= 0) — out of the sound fragment
+            return None
+        reducer = reducer_override
+    return Atom(reducer=reducer, path=path, op=op, bound=bound)
+
+
+def as_atom(expr):
+    """Normalize ``expr`` (a string or an :class:`Expr`) to an :class:`Atom`, or
+    ``None`` when it is not a single comparison of a (reduced) path to a numeric
+    literal. Never raises."""
+    node = _as_expr(expr)
+    if node is None:
+        return None
+    if node.kind == 'call' and node.op in _QUANTIFIERS:
+        inner = node.args[0] if node.args else None
+        if inner is None or inner.kind != 'cmp':
+            return None
+        return _atom_from_cmp(inner, reducer_override=node.op)
+    return _atom_from_cmp(node)
+
+
+def interval_of(atom):
+    """The :class:`Interval` an atom's comparison constrains its path to."""
+    b = atom.bound
+    if atom.op == '>=':
+        return Interval(b, True, math.inf, False)
+    if atom.op == '>':
+        return Interval(b, False, math.inf, False)
+    if atom.op == '<=':
+        return Interval(-math.inf, False, b, True)
+    if atom.op == '<':
+        return Interval(-math.inf, False, b, False)
+    if atom.op == '==':
+        return Interval(b, True, b, True)
+    raise ValueError(f'no interval for op {atom.op!r}')  # pragma: no cover — != filtered upstream
+
+
+def interval_subset(a, b):
+    """True iff interval ``a`` ⊆ interval ``b`` (so a constraint ``a`` entails ``b``)."""
+    lower_ok = a.lo > b.lo or (a.lo == b.lo and (b.lo_closed or not a.lo_closed))
+    upper_ok = a.hi < b.hi or (a.hi == b.hi and (b.hi_closed or not a.hi_closed))
+    return lower_ok and upper_ok
