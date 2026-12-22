@@ -8,7 +8,6 @@ This module contains the protocols for retrieving processes from address.
 
 import sys
 import inspect
-import importlib
 
 
 def function_module(function):
@@ -20,14 +19,19 @@ def function_module(function):
     return f'{module.__name__}.{function.__name__}'
 
 
-def local_lookup_module(address):
+def local_lookup_module(address, core=None):
     """Local Module Protocol
 
-    Retrieves local module
-    """
+    Retrieves a class by importing the module named in ``address`` (the
+    ``!module.path.Class`` form). The import is gated by the allowlist in
+    ``bigraph_schema.importing`` (GHSA-4985-344h-4qmm): pass the ``core`` that
+    will resolve the document so a workspace's registered/allowed modules are
+    honored. Framework-internal callers that name an installed module may omit
+    ``core`` (it is still refused if the module is not trusted)."""
     if '.' in address:
+        from bigraph_schema.importing import safe_import
         module_name, class_name = address.rsplit('.', 1)
-        module = importlib.import_module(module_name)
+        module = safe_import(module_name, sink='process address', core=core)
         return getattr(module, class_name)
     else:
         module = sys.modules[__name__]
@@ -49,7 +53,7 @@ def local_lookup(core, address):
     Retrieves local processes, from the process registry or from a local module
     """
     if address[0] == '!':
-        instantiate = local_lookup_module(address[1:])
+        instantiate = local_lookup_module(address[1:], core=core)
     else:
         instantiate = local_lookup_registry(core, address)
     return instantiate

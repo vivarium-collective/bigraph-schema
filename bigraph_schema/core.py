@@ -120,6 +120,15 @@ class Core:
         self.registry = {}
         self.link_registry = {}
         self.method_registry = {}
+        # Import allowlist for document-driven dynamic resolution (realize /
+        # process addresses). See bigraph_schema/importing.py (GHSA-4985-344h-4qmm).
+        # When True, a module from any installed distribution is importable from a
+        # document; set False (or env BIGRAPH_SCHEMA_IMPORT_STRICT=1) to require a
+        # registered or explicitly-allowed module.
+        self.trust_installed_distributions = True
+        # Top-level packages explicitly trusted via ``allow_import`` — for a
+        # module that is neither an installed distribution nor registered.
+        self._import_allow: set = set()
         # translator id -> Translator: declared typed crossings registered
         # via ``register_translator`` and applied via ``cross``. See
         # ``bigraph_schema/translator.py``.
@@ -166,6 +175,23 @@ class Core:
 
         self.register_types(types)
         self.register_link('edge', Edge)
+
+    def allow_import(self, package):
+        """Trust ``package`` (and its submodules) for document-driven imports.
+
+        The escape hatch for a module that is neither an installed distribution
+        nor registered — e.g. a workspace package on ``sys.path`` only. Accepts a
+        dotted name; the top-level package is what is trusted. Chainable."""
+        if isinstance(package, str) and package:
+            self._import_allow.add(package.split(".", 1)[0])
+        return self
+
+    def safe_import(self, module_name, *, sink):
+        """Import ``module_name`` iff the allowlist permits it, else raise
+        ``ImportPermissionError``. The single gate for document-driven imports
+        (see ``bigraph_schema/importing.py``; GHSA-4985-344h-4qmm)."""
+        from bigraph_schema.importing import safe_import as _safe_import
+        return _safe_import(module_name, sink=sink, core=self)
 
     def register_type(self, key, data):
         """Register a single type key; deep-merge if it already exists."""
