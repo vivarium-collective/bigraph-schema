@@ -144,14 +144,6 @@ class ProcessContract:
                     out.append(condition)
         return out
 
-    def requires_conditions(self):
-        """The ``requires`` (pre) conditions — obligations a caller must meet."""
-        return self.conditions(kind='pre')
-
-    def ensures_conditions(self):
-        """The ``ensures`` (post) conditions — guarantees the process makes."""
-        return self.conditions(kind='post')
-
     def to_dict(self):
         """Return a JSON-safe plain-``dict`` representation."""
         result = asdict(self)
@@ -230,10 +222,13 @@ def _as_amendment(amendment):
 
 CONDITION_KINDS = frozenset({'invariant', 'pre', 'post', 'validity'})
 
-# Runtime postconditions may relate output-after to input-before with the ``.old`` /
-# ``.new`` path suffix convention — e.g. ``sum(outputs.counts.new) == sum(inputs.counts.old)``.
-# These parse as ordinary path segments and the audit resolves the port from the
-# segment after the root, so the trailing ``.old`` / ``.new`` needs no special casing.
+# A postcondition may relate output-after to input-before with the ``.old`` / ``.new``
+# path-suffix convention — e.g. ``sum(outputs.counts.new) == sum(inputs.counts.old)``.
+# These parse as ordinary path segments and the static audit resolves the port from the
+# segment after the root, so the suffix needs no special casing there. NOTE: the runtime
+# enforcer does not supply a before/after pairing, so a condition referencing ``.old`` /
+# ``.new`` is treated as *not checkable* and skipped at runtime (see contract_runtime).
+# It is a static-audit / authoring convention, not a landed runtime check.
 
 #: How strongly a condition's guarantee is backed, lowest → highest. ``axiom`` is
 #: merely asserted (an FFI/solver boundary, or a hand-authored claim);

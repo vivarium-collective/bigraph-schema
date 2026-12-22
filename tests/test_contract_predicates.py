@@ -86,8 +86,8 @@ def test_ensures_maps_to_post_and_carries_trust():
 def test_requires_ensures_readers_do_not_cross_kinds():
     c = requires(_base(), 'inputs.mass > 0', name='pos')
     c = ensures(c, 'outputs.mass >= 0', name='nn')
-    reqs = c.requires_conditions()
-    ens = c.ensures_conditions()
+    reqs = c.conditions(kind='pre')
+    ens = c.conditions(kind='post')
     assert [r['name'] for r in reqs] == ['pos']
     assert [e['name'] for e in ens] == ['nn']
     assert all(r['kind'] == 'pre' for r in reqs)
