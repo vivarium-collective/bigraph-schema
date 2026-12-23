@@ -93,6 +93,8 @@ def test_assert_portable_passes_when_all_self_resolving():
 
 def test_unresolvable_addresses_checks_against_a_specific_core():
     core = Core({})  # a plain core: no _Widget / AnotherOne registered
+    core.allow_import(_THIS)  # trust this test module's class so its !import-form
+    #                           address resolves past the GHSA-4985 document-import gate
     unresolved = {"/".join(map(str, p)): a
                   for p, a in unresolvable_addresses(DOCUMENT, core)}
     # The bare names don't resolve in this core...

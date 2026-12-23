@@ -48,6 +48,12 @@ def _core_with_hole():
     core = allocate_core()
     core.contract_registry[_HOLE_SORT] = ProcessContract(
         face={'inputs': {'mass': 'float'}, 'outputs': {'mass': 'float'}})
+    # The portable ``local:!module.Class`` filler below resolves by importing
+    # ``_FaceWidget`` from this test module. The document-import gate
+    # (GHSA-4985-344h-4qmm) blocks imports from a module that is neither an
+    # installed distribution nor registered, so trust this test module explicitly
+    # — the escape hatch for a known-good class, not a relaxation of the gate.
+    core.allow_import(__name__)
     return core
 
 

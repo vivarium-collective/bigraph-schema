@@ -121,6 +121,10 @@ def test_realize_link_skips_undeclared_port_wire(core):
     ``core.jump`` resolves a wired key to ``None``, mirroring the sibling
     ``view_ports``'s ``if subschema is None: continue`` guard.
     """
+    # class_address(...) yields the portable ``!module.Class`` form, which realize
+    # resolves by import; trust this test module past the GHSA-4985 document-import
+    # gate so the realize path under test runs (the class is known-good, not a doc).
+    core.allow_import(__name__)
     encode = {
         'address': class_address(_UndeclaredPortProc),
         'config': {},
