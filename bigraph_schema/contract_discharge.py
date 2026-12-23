@@ -15,6 +15,14 @@ Callers restrict both sides to the shared store first (rewrite ``outputs.<p>`` a
 their ``(reducer, path)`` keys are equal. Walking a composite's wiring to produce
 those restricted pairs + the three outcomes (composite-precondition / composition-
 error / unfed-input) is Layer 1b, elsewhere.
+
+A **conservation** law such as ``outputs.a + outputs.b == 0`` relates several ports,
+so it cannot be a single-comparison :class:`Atom`. A :class:`LinearAtom` holds the
+affine combination ``Σ cᵢ·reducer(pathᵢ) OP bound`` instead, normalized so equivalent
+spellings share one key; entailment is then the same interval-subset test, on the
+normalized linear expression. This is still sound-not-complete — only entailments the
+linear fragment can prove discharge; a conservation obligation it cannot show stays
+undischarged, for runtime.
 """
 from __future__ import annotations
 
@@ -45,6 +53,30 @@ class Atom:
     def key(self):
         """The variable an atom constrains — two atoms compare iff keys are equal."""
         return (self.reducer, self.path)
+
+
+@dataclass(frozen=True)
+class LinearAtom:
+    """A normalized affine constraint ``Σ cᵢ·reducer(pathᵢ) OP bound`` over one or
+    more ``(reducer, path)`` terms — what a conservation law such as
+    ``outputs.a + outputs.b == 0`` becomes once it is restricted to its stores.
+
+    ``combo`` is the term vector normalized so its leading coefficient is ``+1`` (and,
+    for that, the comparison is flipped when the leading coefficient was negative), so
+    equivalent spellings — reordered terms, a shared scalar factor, an overall sign on
+    an equality — share one ``combo``. Two linear atoms constrain the same expression
+    iff their ``combo`` is equal, and then entailment is interval subset on ``bound``,
+    exactly as for a single :class:`Atom`. A single-term linear atom (one that the
+    plain :class:`Atom` path already covers) is produced but not used by the linear
+    route, which is gated to ``len(combo) >= 2``."""
+    combo: tuple           # ((key, coeff), ...) sorted, leading coeff 1.0
+    op: str
+    bound: float
+
+    @property
+    def key(self):
+        """The (normalized) linear expression — two atoms compare iff keys are equal."""
+        return self.combo
 
 
 @dataclass(frozen=True)
@@ -129,6 +161,104 @@ def as_atom(expr):
             return None
         return _atom_from_cmp(inner, reducer_override=node.op)
     return _atom_from_cmp(node)
+
+
+#: Sentinel key for the constant term in an affine expansion.
+_CONST = object()
+
+
+def _affine_add(a, b):
+    """Sum two affine ``{key: coeff}`` maps."""
+    out = dict(a)
+    for key, coeff in b.items():
+        out[key] = out.get(key, 0.0) + coeff
+    return out
+
+
+def _affine_scale(a, b):
+    """Multiply two affine maps when one side is a pure constant; ``None`` for a
+    path×path product (nonlinear)."""
+    if set(a) == {_CONST}:
+        scalar, other = a[_CONST], b
+    elif set(b) == {_CONST}:
+        scalar, other = b[_CONST], a
+    else:
+        return None
+    return {key: coeff * scalar for key, coeff in other.items()}
+
+
+def _affine(node):
+    """Expand a value-side node to an affine map ``{key: coeff}`` (``_CONST`` keys the
+    constant term), or ``None`` when it is not affine over (reduced) paths and numeric
+    literals. Keys are ``(reducer, path)`` as in :class:`Atom`. A bare ``tol`` (a free
+    per-condition symbol), a quantifier, a path×path product, or a path in a
+    denominator all make it non-affine, so the linear route never treats them as
+    variables."""
+    kind = node.kind
+    if kind == 'lit':
+        if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+            return None
+        return {_CONST: float(node.value)}
+    if kind == 'name':
+        if node.value == ('tol',):
+            return None
+        return {(None, node.value): 1.0}
+    if kind == 'neg':
+        inner = _affine(node.args[0]) if node.args else None
+        return None if inner is None else {key: -coeff for key, coeff in inner.items()}
+    if kind == 'call' and node.op in _VALUE_REDUCERS:
+        inner = node.args[0] if node.args else None
+        if inner is not None and inner.kind == 'name' and inner.value != ('tol',):
+            return {(node.op, inner.value): 1.0}
+        return None
+    if kind == 'bin':
+        left, right = _affine(node.args[0]), _affine(node.args[1])
+        if left is None or right is None:
+            return None
+        if node.op == '+':
+            return _affine_add(left, right)
+        if node.op == '-':
+            return _affine_add(left, {key: -coeff for key, coeff in right.items()})
+        if node.op == '*':
+            return _affine_scale(left, right)
+        if node.op == '/':
+            if set(right) == {_CONST} and right[_CONST] != 0.0:
+                return {key: coeff / right[_CONST] for key, coeff in left.items()}
+            return None
+    return None
+
+
+def _term_sort_key(key):
+    """Order ``(reducer, path)`` keys with ``None`` reducers first, deterministically."""
+    reducer, path = key
+    return (reducer or '', path)
+
+
+def as_linear_atom(expr):
+    """Normalize ``expr`` to a :class:`LinearAtom`, or ``None`` when it is not an
+    affine comparison of (reduced) paths to a numeric bound (``!=`` and
+    constant-only comparisons included). Both sides are expanded affinely and moved
+    to the left, then the term vector is divided through by its leading coefficient so
+    the normal form is sign- and scale-canonical. Never raises."""
+    node = _as_expr(expr)
+    if node is None or node.kind != 'cmp' or node.op == '!=':
+        return None
+    left, right = (_affine(arg) for arg in node.args)
+    if left is None or right is None:
+        return None
+    combined = _affine_add(left, {key: -coeff for key, coeff in right.items()})
+    const = combined.pop(_CONST, 0.0)
+    terms = {key: coeff for key, coeff in combined.items() if coeff != 0.0}
+    if not terms:
+        return None
+    op, bound = node.op, -const        # Σ coeff·key OP -const
+    keys = sorted(terms, key=_term_sort_key)
+    lead = terms[keys[0]]
+    combo = tuple((key, terms[key] / lead) for key in keys)
+    bound = bound / lead
+    if lead < 0:                       # dividing a comparison by a negative flips it
+        op = _FLIP[op]
+    return LinearAtom(combo=combo, op=op, bound=bound)
 
 
 def interval_of(atom):
@@ -295,6 +425,14 @@ def implies(producer_expr, consumer_expr, *, lemmas=None):
     if pa is not None and ca is not None and pa.key == ca.key:
         if interval_subset(interval_of(pa), interval_of(ca)):
             return True
+    # Linear route: a multi-term (conservation) obligation discharges when it
+    # constrains the SAME normalized linear expression to a subset interval. Gated to
+    # len >= 2 so single-term atoms keep flowing through the Atom path above.
+    pla, cla = as_linear_atom(producer_expr), as_linear_atom(consumer_expr)
+    if (pla is not None and cla is not None and len(pla.combo) >= 2
+            and pla.combo == cla.combo
+            and interval_subset(interval_of(pla), interval_of(cla))):
+        return True
     effective = _LEMMAS if lemmas is None else lemmas
     return any(fn([producer_expr], consumer_expr) for fn in effective)
 
