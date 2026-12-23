@@ -8,9 +8,9 @@
 > `implies` ship in bigraph-schema **#226**; the multi-store extraction + conservation
 > surfacing on the derived contract ship in process-bigraph **#305**. A conservation
 > *ensures* now surfaces on a composite's outer ports and a conservation *requires*
-> discharges against a matching ensures. Phases 2 (difference constraints / DBM across
-> stores) and 3 (general linear combinations) remain scoped-not-built below; the open
-> decision is now whether to proceed to Phase 2.
+> discharges against a matching ensures. **Decision (2026-12-22): stop at Phase 1.**
+> Phases 2 (difference constraints / DBM across stores) and 3 (general linear combinations)
+> are **deferred, not planned** — kept below as the design of record should the need arise.
 
 ## Intent and why
 
@@ -96,6 +96,12 @@ path stays as the common special case (one term, coefficient 1).
 Soundness guards carry over from Tier-A: `min`/`max` over a possibly-empty sequence stay
 undischarged; a reducer term is only combined when its emptiness semantics are safe.
 
+**As built (Phase 1, #226):** no separate `linear_implies` and no DBM/Gaussian — the linear
+route lives inside `implies()` and discharges when producer and consumer normalize to the
+**same** canonical term vector (`combo`, leading coefficient 1) with an interval-subset bound.
+That covers conservation *equalities* and tolerant bands around them; the DBM and
+equality-combination reasoners above are the deferred Phase 2/3 extensions.
+
 ### 3. Multi-store extraction (process-bigraph `contract_wiring`)
 
 `_extract` keeps a multi-port condition when **every** referenced port maps to exactly one
@@ -112,16 +118,15 @@ relations to `requires`/`ensures`/`invariants` in their outer-rewritten form, an
 
 ## Phasing (each shippable, TDD, with adversarial soundness probes)
 
-- **Phase 1 — edge-internal conservation as a first-class fact.** Recognize a single edge's
-  own multi-port relation (`outputs.a + outputs.b == 0`), check it is *consistent* with that
-  edge's other guarantees, and expose it on the derived contract. Lowest risk; no cross-edge
-  reasoning. Turns NB12/NB13's Pump conservation from runtime-only into a *declared,
+- **Phase 1 — edge-internal conservation as a first-class fact. ✅ DONE (#226 + #305).**
+  A multi-port relation (`outputs.a + outputs.b == 0`) is admitted to the audit keyed by its
+  store-set, surfaced on the derived contract's outer ports, and discharged against a matching
+  consumer requires. Turns NB12/NB13's Pump conservation from runtime-only into a *declared,
   statically-surfaced* guarantee.
-- **Phase 2 — difference constraints across stores (DBM).** `out <= in` and transitive
-  chains discharge; the classic sound+decidable fragment.
-- **Phase 3 — general linear/equality combinations across edges.** Conservation as a linear
-  consequence of several producers' equalities. Highest complexity; gate on demonstrated
-  need.
+- **Phase 2 — difference constraints across stores (DBM). _Deferred, not planned._** `out <= in`
+  and transitive chains; the classic sound+decidable fragment. Reopen only on demonstrated need.
+- **Phase 3 — general linear/equality combinations across edges. _Deferred, not planned._**
+  Conservation as a linear consequence of several producers' equalities. Highest complexity.
 
 ## Alternatives considered
 
@@ -135,12 +140,12 @@ relations to `requires`/`ensures`/`invariants` in their outer-rewritten form, an
 - **Full SMT (z3).** Rejected: a heavy dependency and soundness-by-trust rather than
   soundness-by-construction; contrary to the engine's "small sound fragment" design.
 
-## Decision needed
+## Decision (resolved 2026-12-22)
 
-1. Is the static win worth the extraction-architecture change, or is runtime enforcement of
-   conservation sufficient for now?
-2. If yes, start at **Phase 1** (edge-internal, low risk) and stop there, or commit to the
-   Phase 2 DBM fragment as well?
+1. **Yes** — the static win (catch a conservation mismatch before a run / in composition
+   review, and declare the law on the composite's contract) is worth the extraction change.
+2. **Phase 1 only, and stop there.** Phase 1 is built (#226 + #305); the Phase 2 DBM fragment
+   and Phase 3 general-linear reasoner are deferred and not planned — reopen on real need.
 
 ## Validation / first consumer
 
