@@ -1,5 +1,10 @@
 from bigraph_schema.edge import Edge
 from bigraph_schema.contract import ProcessContract, resolve_contract
+from bigraph_schema.importing import (
+    safe_import,
+    module_allowed,
+    ImportPermissionError,
+)
 from bigraph_schema.protocols import (
     local_lookup_module,
     iter_link_addresses,

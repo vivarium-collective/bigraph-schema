@@ -893,7 +893,6 @@ def realize(core, schema: Function, encode, path=()):
         import the module, optionally drill into the class, return the
         attribute.
     Anything else is passed through unchanged."""
-    import importlib
     if callable(encode):
         return schema, encode, []
     if not isinstance(encode, dict):
@@ -903,7 +902,7 @@ def realize(core, schema: Function, encode, path=()):
     if not module_name or not attribute_name:
         return schema, encode, []
     instance_name = encode.get('instance')
-    mod = importlib.import_module(module_name)
+    mod = core.safe_import(module_name, sink='function reference')
     if instance_name and instance_name != 'None':
         cls = getattr(mod, instance_name)
         func = getattr(cls, attribute_name)
@@ -940,9 +939,8 @@ def realize(core, schema: Object, encode, path=()):
         return schema, encode, []
 
     # Import the class
-    import importlib
     module_path, class_name = class_path.rsplit('.', 1)
-    mod = importlib.import_module(module_path)
+    mod = core.safe_import(module_path, sink='object _class')
     cls = getattr(mod, class_name)
 
     # Create blank instance (bypasses __init__).
@@ -982,7 +980,7 @@ def realize(core, schema: Object, encode, path=()):
             source_value = realized_dict.get(source_field)
             if source_value is not None and builder_path:
                 module_path, func_name = builder_path.rsplit('.', 1)
-                mod = importlib.import_module(module_path)
+                mod = core.safe_import(module_path, sink='derived-function builder')
                 builder = getattr(mod, func_name)
                 result = builder(source_value)
                 if is_tuple and not isinstance(result, tuple):
