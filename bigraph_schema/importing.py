@@ -34,6 +34,7 @@ tighter "application-controlled allowlist" posture): set the environment variabl
 """
 
 import os
+import types
 import importlib
 import importlib.metadata
 import functools
@@ -111,3 +112,42 @@ def safe_import(module_name: str, *, sink: str, core=None):
             f"process/type, or call core.allow_import({module_name.split('.', 1)[0]!r})."
         )
     return importlib.import_module(module_name)
+
+
+def _resolved_origin(obj) -> str:
+    """The import path the resolved object actually comes from, or None.
+
+    For a module object, its own ``__name__``; for anything else, the module it
+    is *defined* in (``__module__``). ``None`` when it cannot be determined
+    (e.g. a plain string/number, which is not an executable primitive)."""
+    if isinstance(obj, types.ModuleType):
+        return getattr(obj, "__name__", None)
+    return getattr(obj, "__module__", None)
+
+
+def check_resolved(obj, *, sink: str, core=None):
+    """Refuse a resolved object that ORIGINATES outside the allowlist.
+
+    ``safe_import`` gates the module *named* by a document, but ``realize()`` and
+    the process-address protocol then ``getattr``-drill into the imported module.
+    That drill-in can walk from an allowed module into an attribute that is
+    itself a stdlib module (an allowed module's own ``import os`` / ``import
+    importlib``) or a function defined in one (a ``from os import system``
+    re-export) — reaching an RCE primitive the module-name check never saw. This
+    re-checks the *resolved* object's own origin module against the same
+    allowlist, closing that re-export/drill-in path (GHSA-4985-344h-4qmm).
+
+    Returns ``obj`` unchanged when allowed, so callers can wrap the resolution
+    site inline."""
+    origin = _resolved_origin(obj)
+    if origin is not None and not module_allowed(origin, core):
+        raise ImportPermissionError(
+            f"refusing the object resolved for document field ({sink}): it "
+            f"originates in {origin!r}, which is not part of an installed "
+            f"distribution, a registered module, or an explicitly allowed "
+            f"package. A document reached it by drilling from an allowed module "
+            f"into a re-exported stdlib object, bypassing the import-name check "
+            f"(GHSA-4985-344h-4qmm). If {origin!r} is trusted, install, register "
+            f"or core.allow_import({str(origin).split('.', 1)[0]!r}) it."
+        )
+    return obj

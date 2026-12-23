@@ -128,3 +128,85 @@ def test_address_protocol_allows_installed(core):
     resolved = local_lookup(core, "!bigraph_schema.edge.Edge")
     assert resolved is not None
     assert getattr(resolved, "__name__", None) == "Edge"
+
+
+# --- re-export / drill-in: resolved object ORIGIN must also be allowed -------
+#
+# safe_import gates the module NAMED by the document, but a getattr drill-in can
+# walk from an allowed module into an attribute that is itself a stdlib module
+# (an allowed module's own ``import os`` / ``import importlib``) or a function
+# defined in one (a ``from os import system`` re-export). The resolved object's
+# own origin must be re-checked against the same allowlist (GHSA-4985-344h-4qmm,
+# re-export bypass reported by Alex Patrie).
+
+def test_function_instance_drillin_to_stdlib_module_is_refused(core):
+    # module is ALLOWED, but ``instance`` drills into a stdlib module it imports
+    # and ``attribute`` pulls an RCE primitive (importlib.import_module) out.
+    schema = core.access("function")
+    with pytest.raises(ImportPermissionError):
+        core.realize(schema, {
+            "module": "bigraph_schema.core",
+            "instance": "importlib",
+            "attribute": "import_module",
+        })
+
+
+def test_function_instance_drillin_to_os_system_is_refused(core):
+    schema = core.access("function")
+    with pytest.raises(ImportPermissionError):
+        core.realize(schema, {
+            "module": "bigraph_schema.importing",
+            "instance": "os",
+            "attribute": "system",
+        })
+
+
+def test_function_attribute_resolving_stdlib_module_is_refused(core):
+    # ``attribute`` names a stdlib module the allowed module imports — the
+    # resolved object is the ``os`` module itself.
+    schema = core.access("function")
+    with pytest.raises(ImportPermissionError):
+        core.realize(schema, {
+            "module": "bigraph_schema.importing",
+            "attribute": "os",
+        })
+
+
+def test_object_class_drillin_to_stdlib_module_is_refused(core):
+    # ``_class`` names ``<allowed module>.os`` → the resolved class is the os
+    # module, reached by drilling through an allowed module's import.
+    schema = core.access("object[bigraph_schema.edge.Edge]")
+    with pytest.raises(ImportPermissionError):
+        core.realize(schema, {
+            "_class": "bigraph_schema.importing.os",
+            "_schema": {},
+            "fields": {},
+        })
+
+
+def test_derived_builder_drillin_is_refused_before_call(monkeypatch):
+    # An allowed module re-exports a stdlib callable under a benign name. The
+    # builder path imports the allowed module and getattrs that name — the
+    # refusal must happen on the resolved object's ORIGIN, before it is CALLED.
+    import os
+    import bigraph_schema.importing as allowed_mod
+    monkeypatch.setattr(allowed_mod, "run_cmd", os.system, raising=False)
+    core = allocate_core()
+    schema = core.access("object[bigraph_schema.edge.Edge]")
+    encode = {
+        "_class": "bigraph_schema.edge.Edge",
+        "_schema": {"seed": "integer", "evil": "derived_function"},
+        "fields": {
+            "seed": 1,
+            "evil": {"source_field": "seed",
+                     "builder": "bigraph_schema.importing.run_cmd"},
+        },
+    }
+    with pytest.raises(ImportPermissionError):
+        core.realize(schema, encode)
+
+
+def test_address_protocol_drillin_to_stdlib_is_refused(core):
+    # ``!<allowed module>.os`` resolves the os module via an allowed module.
+    with pytest.raises(ImportPermissionError):
+        local_lookup(core, "!bigraph_schema.importing.os")

@@ -2,6 +2,7 @@ from bigraph_schema.edge import Edge
 from bigraph_schema.contract import ProcessContract, resolve_contract
 from bigraph_schema.importing import (
     safe_import,
+    check_resolved,
     module_allowed,
     ImportPermissionError,
 )

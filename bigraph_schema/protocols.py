@@ -29,10 +29,11 @@ def local_lookup_module(address, core=None):
     honored. Framework-internal callers that name an installed module may omit
     ``core`` (it is still refused if the module is not trusted)."""
     if '.' in address:
-        from bigraph_schema.importing import safe_import
+        from bigraph_schema.importing import safe_import, check_resolved
         module_name, class_name = address.rsplit('.', 1)
         module = safe_import(module_name, sink='process address', core=core)
-        return getattr(module, class_name)
+        resolved = getattr(module, class_name)
+        return check_resolved(resolved, sink='process address', core=core)
     else:
         module = sys.modules[__name__]
         if hasattr(module, address):
