@@ -411,10 +411,38 @@ def _mentions_tol(node):
     return any(_mentions_tol(arg) for arg in node.args)
 
 
+def _implied_atoms(atom):
+    """The atoms a producer ``atom`` SOUNDLY implies on a (possibly different)
+    ``(reducer, path)`` key — the Tier-A reducer algebra. Each entry is a fact
+    that holds whenever ``atom`` holds, so an obligation it covers may be
+    discharged. Only sound directions are listed: e.g. ``min(x) >= c`` implies
+    ``all(x >= c)`` but NOT the reverse (``all`` is vacuously true on an empty
+    sequence, where ``min`` is undefined)."""
+    r, p, op, b = atom.reducer, atom.path, atom.op, atom.bound
+    out = []
+    # |x| <= b   ==>   x <= b  AND  x >= -b   (only for b >= 0; a negative bound
+    # is an unsatisfiable premise we decline to exploit).
+    if r == 'abs' and op in ('<=', '<') and b >= 0:
+        out.append(Atom(None, p, op, b))
+        out.append(Atom(None, p, '>' if op == '<' else '>=', -b))
+    # min(x) >= c   ==>   all(x >= c)   (every element is at least the minimum);
+    # max(x) <= c   ==>   all(x <= c).
+    if r == 'min' and op in ('>=', '>'):
+        out.append(Atom('all', p, op, b))
+    if r == 'max' and op in ('<=', '<'):
+        out.append(Atom('all', p, op, b))
+    # A collection bounded below by 0 has a sum bounded below by 0 (the empty sum
+    # is 0, so only the ``>= 0`` conclusion is safe; a negative lower bound is not).
+    if r in ('all', 'min') and op in ('>=', '>') and b >= 0:
+        out.append(Atom('sum', p, '>=', 0.0))
+    return out
+
+
 def implies(producer_expr, consumer_expr, *, lemmas=None):
     """True iff the producer's condition entails the consumer's — by structural
-    identity, by interval containment on the same ``(reducer, path)``, or by a
-    lemma. Sound but incomplete: ``False`` means *not shown*, not *false*."""
+    identity, by interval containment on the same ``(reducer, path)``, by a sound
+    cross-reducer implication (:func:`_implied_atoms`), or by a lemma. Sound but
+    incomplete: ``False`` means *not shown*, not *false*."""
     pe, ce = _as_expr(producer_expr), _as_expr(consumer_expr)
     # Structural identity is sound only for expressions with no free per-condition
     # symbol: two identical ``>= -tol`` conditions can carry different numeric tol,
@@ -422,9 +450,16 @@ def implies(producer_expr, consumer_expr, *, lemmas=None):
     if pe is not None and ce is not None and pe == ce and not _mentions_tol(pe):
         return True
     pa, ca = as_atom(producer_expr), as_atom(consumer_expr)
-    if pa is not None and ca is not None and pa.key == ca.key:
-        if interval_subset(interval_of(pa), interval_of(ca)):
+    if pa is not None and ca is not None:
+        if pa.key == ca.key and interval_subset(interval_of(pa), interval_of(ca)):
             return True
+        # Cross-reducer entailment: a producer atom may soundly imply facts on a
+        # different (reducer, path) key (|x| <= b bounds x; min/max bound all; a
+        # nonnegative collection has a nonnegative sum). Check the consumer atom
+        # against each implied fact on its own key.
+        for implied in _implied_atoms(pa):
+            if implied.key == ca.key and interval_subset(interval_of(implied), interval_of(ca)):
+                return True
     # Linear route: a multi-term (conservation) obligation discharges when it
     # constrains the SAME normalized linear expression to a subset interval. Gated to
     # len >= 2 so single-term atoms keep flowing through the Atom path above.
