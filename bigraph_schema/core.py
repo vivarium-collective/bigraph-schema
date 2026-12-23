@@ -193,6 +193,15 @@ class Core:
         from bigraph_schema.importing import safe_import as _safe_import
         return _safe_import(module_name, sink=sink, core=self)
 
+    def check_resolved(self, obj, *, sink):
+        """Refuse an object resolved by drilling into an imported module when it
+        ORIGINATES outside the allowlist (a re-exported stdlib module/function).
+        Companion to :meth:`safe_import` — gate the import name, then re-check
+        the resolved object (see ``bigraph_schema/importing.py``;
+        GHSA-4985-344h-4qmm). Returns ``obj`` when allowed."""
+        from bigraph_schema.importing import check_resolved as _check_resolved
+        return _check_resolved(obj, sink=sink, core=self)
+
     def register_type(self, key, data):
         """Register a single type key; deep-merge if it already exists."""
         found = self.access(data)

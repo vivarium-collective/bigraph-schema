@@ -905,9 +905,11 @@ def realize(core, schema: Function, encode, path=()):
     mod = core.safe_import(module_name, sink='function reference')
     if instance_name and instance_name != 'None':
         cls = getattr(mod, instance_name)
+        core.check_resolved(cls, sink='function reference instance')
         func = getattr(cls, attribute_name)
     else:
         func = getattr(mod, attribute_name)
+    core.check_resolved(func, sink='function reference')
     return schema, func, []
 
 
@@ -942,6 +944,7 @@ def realize(core, schema: Object, encode, path=()):
     module_path, class_name = class_path.rsplit('.', 1)
     mod = core.safe_import(module_path, sink='object _class')
     cls = getattr(mod, class_name)
+    core.check_resolved(cls, sink='object _class')
 
     # Create blank instance (bypasses __init__).
     # Use object.__new__ for classes that override __new__ with required args.
@@ -982,6 +985,7 @@ def realize(core, schema: Object, encode, path=()):
                 module_path, func_name = builder_path.rsplit('.', 1)
                 mod = core.safe_import(module_path, sink='derived-function builder')
                 builder = getattr(mod, func_name)
+                core.check_resolved(builder, sink='derived-function builder')
                 result = builder(source_value)
                 if is_tuple and not isinstance(result, tuple):
                     result = (result,)
