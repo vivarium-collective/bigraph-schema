@@ -1,8 +1,16 @@
 # Conservation discharge: letting multi-store linear relations reach the audit
 
-**Status:** design, awaiting approval · **Date:** 2026-12-22 · **Repo:** bigraph-schema
+**Status:** Phase 1 implemented (approved) · **Date:** 2026-12-22 · **Repo:** bigraph-schema
 (reasoner: `contract_discharge`) + process-bigraph (extraction: `contract_wiring`) ·
 **First consumer:** the viva contracts tutorials + any conservation-bearing composite
+
+> **Phase 1 built** (approved 2026-12-22): the `LinearAtom` + sound linear route in
+> `implies` ship in bigraph-schema **#226**; the multi-store extraction + conservation
+> surfacing on the derived contract ship in process-bigraph **#305**. A conservation
+> *ensures* now surfaces on a composite's outer ports and a conservation *requires*
+> discharges against a matching ensures. Phases 2 (difference constraints / DBM across
+> stores) and 3 (general linear combinations) remain scoped-not-built below; the open
+> decision is now whether to proceed to Phase 2.
 
 ## Intent and why
 
