@@ -63,3 +63,12 @@ def test_numpy_array_port_is_treated_elementwise():
     # bool() coercion expects)
     assert bool(evaluate('sum(outputs.m) == 3', env))
     assert not bool(evaluate('sum(outputs.m) == 5', env))
+
+
+def test_spatial_array_reducers_check_every_bin():
+    np = pytest.importorskip("numpy")
+    env = {("outputs","x"):np.array([[1.,-1.],[2.,-2.]])}
+    assert bool(evaluate("sum(outputs.x) == 0",env))
+    assert evaluate("all(outputs.x >= 0)",env) is False
+    assert bool(evaluate("min(outputs.x) == -2",env))
+    assert evaluate("all(abs(outputs.x) <= 2)",env) is True

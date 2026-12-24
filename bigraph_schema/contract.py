@@ -118,6 +118,8 @@ class ProcessContract:
     face: dict = field(default_factory=lambda: {'inputs': {}, 'outputs': {}})
     amendments: list = field(default_factory=list)
     cost: dict = field(default_factory=dict)  # performance profile; see annotate_cost
+    # Optional per-direction/port scientific coupling declaration, audited at wiring.
+    coupling: dict = field(default_factory=dict)
 
     def face_ports(self, direction):
         """The typed core's ports for ``'inputs'`` or ``'outputs'``."""

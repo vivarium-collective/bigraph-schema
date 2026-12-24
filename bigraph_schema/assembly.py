@@ -54,7 +54,7 @@ def _wired_ports(wires_field):
     return set()
 
 
-def interfaces(schema):
+def interfaces(schema, *, strict=False):
     """Derive the inner and outer faces of a schema-as-bigraph.
 
     Walks the schema tree and finds:
@@ -83,6 +83,11 @@ def interfaces(schema):
     inner_names = {}
     outer_names = {}
 
+    def add_name(names, port, path):
+        if strict and port in names:
+            raise ValueError(f"ambiguous open name {port!r}: {names[port]} and {path}")
+        names[port] = path
+
     def walk(node, path):
         if isinstance(node, Site):
             sites.append((path, node))
@@ -94,11 +99,11 @@ def interfaces(schema):
             if isinstance(node._inputs, dict):
                 for port in node._inputs:
                     if port not in wired_in:
-                        inner_names[port] = path
+                        add_name(inner_names, port, path)
             if isinstance(node._outputs, dict):
                 for port in node._outputs:
                     if port not in wired_out:
-                        outer_names[port] = path
+                        add_name(outer_names, port, path)
 
             # An edge may leave its *implementation* open: a site in
             # ``address`` (or ``config``) is an abstract process — the face is
@@ -752,6 +757,8 @@ def contract_of(core, node):
 
     if isinstance(node, Site):
         sort = getattr(node, '_sort', '')
+        if isinstance(sort, ProcessContract):
+            return copy.deepcopy(sort)
         if isinstance(sort, str) and sort:
             registered = getattr(core, 'contract_registry', {}).get(sort)
             if registered is not None:
@@ -1545,155 +1552,90 @@ def _match_node(state_node, redex_node, bindings):
 
 
 def _match_dict(state_dict, redex_dict, bindings):
-    """Match ``redex_dict`` against ``state_dict``.
+    """Legacy first-match adapter over the native assignment enumerator."""
+    result = next(_match_dict_assignments(state_dict, redex_dict, bindings), None)
+    if result is None:
+        return False
+    bindings.update(result)
+    return True
 
-    ALL redex entries (both fixed and Site) participate in the key
-    assignment. Fixed entries must structurally match their assigned
-    state node; Site entries match anything and bind the value.
 
-    When there are more state keys than redex entries (surplus), the
-    surplus is collected into a dict and added to the LAST Site's
-    binding. This gives the "rest" capture semantics — one Site can
-    bind an entire subtree of remaining children.
+def _match_dict_assignments(state_dict, redex_dict, bindings, budget=None):
+    """Yield all native assignments, including nested alternatives.
 
-    When ``len(redex) == len(state)``, each Site captures exactly one
-    state entry (1-to-1 assignment).
+    The historical permutation/rest-site semantics are preserved. Branches
+    own their bindings, so backtracking cannot leak edges or key maps.
     """
     from itertools import permutations
 
-    # Negative application conditions: any redex key paired with an
-    # ``Absent()`` marker requires the matching key to be missing in
-    # the state (or present but empty). Empty dicts count as absent
-    # because in our wire convention an empty ``outputs: {}`` carries
-    # no port at all.
     for k, v in redex_dict.items():
-        if not (isinstance(k, str) and not k.startswith('_')):
-            continue
-        if isinstance(v, Absent):
+        if isinstance(k, str) and not k.startswith('_') and isinstance(v, Absent):
             sval = state_dict.get(k)
-            if sval is None:
-                continue
-            if isinstance(sval, dict) and not sval:
-                continue
-            return False
+            if sval is not None and not (isinstance(sval, dict) and not sval):
+                return
+    entries = [(k, v) for k, v in redex_dict.items()
+               if isinstance(k, str) and not k.startswith('_') and not isinstance(v, Absent)]
+    keys = [k for k in state_dict if isinstance(k, str) and not k.startswith('_')]
+    site_keys = [k for k, v in entries if isinstance(v, Site)]
+    if len(entries) - len(site_keys) > len(keys):
+        return
+    surplus_mode = len(entries) < len(keys)
+    padded = keys + [None] * max(0, len(entries) - len(keys))
 
-    redex_entries = [
-        (k, v) for k, v in redex_dict.items()
-        if isinstance(k, str) and not k.startswith('_')
-        and not isinstance(v, Absent)]
-    state_keys = [
-        k for k in state_dict
-        if isinstance(k, str) and not k.startswith('_')]
+    def branches(assignment, i, trial):
+        if i == len(entries):
+            yield trial
+            return
+        label, pattern = entries[i]
+        key = assignment[label]
+        trial = dict(trial)
+        if '__edges__' in trial:
+            trial['__edges__'] = dict(trial['__edges__'])
+        if key is None:
+            if isinstance(pattern, Site):
+                trial[label] = {}
+                yield from branches(assignment, i + 1, trial)
+            return
+        value = state_dict[key]
+        if isinstance(pattern, Site):
+            trial[label] = {key: value} if surplus_mode else value
+            yield from branches(assignment, i + 1, trial)
+        elif isinstance(pattern, dict):
+            if not isinstance(value, dict):
+                return
+            sort = pattern.get('_type', pattern.get('_control'))
+            if sort is not None and value.get('_type', value.get('_control')) != sort:
+                return
+            for found in _match_dict_assignments(value, pattern, trial, budget):
+                yield from branches(assignment, i + 1, found)
+        elif _match_node(value, pattern, trial):
+            yield from branches(assignment, i + 1, trial)
 
-    site_keys = [k for k, v in redex_entries if isinstance(v, Site)]
-    non_site_count = len(redex_entries) - len(site_keys)
-
-    # Sites are allowed to bind to *zero* state keys (an empty
-    # capture), so the floor on state size is set by the non-Site
-    # redex entries only. We pad ``state_keys`` with ``None``
-    # sentinels so the original 1-to-1 permutation logic can still
-    # run when the redex has more entries than the state — any
-    # padding that lands on a Site means "this Site captures
-    # nothing"; padding that lands on a non-Site is a mismatch.
-    if non_site_count > len(state_keys):
-        return False
-
-    has_surplus = len(redex_entries) < len(state_keys)
-    n_padding = max(0, len(redex_entries) - len(state_keys))
-    padded_keys = list(state_keys) + [None] * n_padding
-
-    # Edge bindings (from ``LinkVar``s) are shared by reference
-    # across every recursive ``_match_dict`` call within a single
-    # match attempt — that's what makes ``LinkVar('e')`` at one
-    # node's wire visible to ``LinkVar('e')`` at a sibling or
-    # descendant node's wire. We snapshot before each iteration so
-    # a failed permutation can roll the bindings back.
-    edges = bindings.setdefault('__edges__', {})
-
-    for perm in permutations(padded_keys, len(redex_entries)):
-        assignment = dict(zip([k for k, _ in redex_entries], perm))
-        saved_edges = dict(edges)
-        trial = {'__edges__': edges}
-        ok = True
-        for redex_key, state_key in assignment.items():
-            redex_value = redex_dict[redex_key]
-            if state_key is None:
-                # Padding: only meaningful for a Site (binds empty).
-                if not isinstance(redex_value, Site):
-                    ok = False
-                    break
-                trial[redex_key] = {}
-                continue
-            state_value = state_dict[state_key]
-            if isinstance(redex_value, Site):
-                if has_surplus:
-                    # With surplus, Sites capture as key→value dicts
-                    # (the last Site absorbs the surplus below).
-                    trial[redex_key] = {state_key: state_value}
-                else:
-                    # Exact match — Sites capture the bare value.
-                    trial[redex_key] = state_value
-            elif not _match_node(state_value, redex_value, trial):
-                ok = False
-                break
-        if not ok:
-            edges.clear()
-            edges.update(saved_edges)
-            continue
-
-        # Surplus state keys → merge into the last Site's binding
-        used = set(v for v in assignment.values() if v is not None)
-        surplus = {k: state_dict[k] for k in state_keys if k not in used}
-
-        if surplus and site_keys:
-            last_site = site_keys[-1]
-            existing = trial.get(last_site, {})
-            if isinstance(existing, dict):
-                existing.update(surplus)
-                trial[last_site] = existing
-            else:
-                trial[last_site] = surplus
-
-        # Pull the trial's __key_map__ out before updating bindings:
-        # otherwise a recursive _match_dict that found no non-_
-        # children (e.g. matching a literal sort tag like
-        # ``{'_type': 'Cytoplasm'}``) writes an *empty* __key_map__
-        # into trial, and a blind ``bindings.update(trial)`` would
-        # wipe out any __key_map__ already accumulated by an earlier
-        # sibling match at this same level. We merge instead.
-        trial_keymap = trial.pop('__key_map__', None)
-        bindings.update(trial)
-
-        # Merge this level's key map with any inner-level maps that
-        # were already written by recursive ``_match_node`` calls.
-        # Inner mappings (written first) take precedence on shared
-        # keys — but in well-formed rules, redex keys are unique
-        # across the whole tree (Milner: each site has a unique
-        # number), so collisions don't arise in practice.
-        # Without this merge, only the outermost level's key map
-        # would survive, and inner state-key identities (e.g. an
-        # alice/bob person captured under a redex slot ``p``) would
-        # be lost during reactum remapping.
-        this_keymap = {
-            **assignment,
-            **{sk: assignment.get(sk) for sk in site_keys}}
-        existing_keymap = bindings.get('__key_map__', {})
-        merged = {**this_keymap, **existing_keymap}
-        if trial_keymap:
-            merged = {**merged, **trial_keymap}
-        bindings['__key_map__'] = merged
-        return True
-
-    return False
+    for perm in permutations(padded, len(entries)):
+        if budget is not None:
+            budget[0] -= 1
+            if budget[0] < 0:
+                raise ValueError("MATCH_BUDGET_EXHAUSTED")
+        assignment = dict(zip((k for k, _ in entries), perm))
+        for trial in branches(assignment, 0, bindings):
+            used = set(perm)
+            surplus = {k: state_dict[k] for k in keys if k not in used}
+            if surplus and site_keys:
+                last = site_keys[-1]
+                existing = trial.get(last, {})
+                trial[last] = {**existing, **surplus} if isinstance(existing, dict) else surplus
+            trial['__key_map__'] = {**assignment, **trial.get('__key_map__', {})}
+            yield trial
 
 
-def find_matches(state, redex, control_status=None):
+def find_matches(state, redex, control_status=None, *, all_assignments=False, max_attempts=None):
     """Find all positions in ``state`` where ``redex`` matches.
 
     Returns a list of ``Match`` objects. Each match records the path,
     the Site bindings, and the redex→state key mapping.
     """
     results = []
+    budget = None if max_attempts is None else [max_attempts]
 
     # A redex may carry its own control (``_type``/``_control``) at the top; it
     # then matches only nodes with that control (Milner: a control labels a node).
@@ -1707,15 +1649,14 @@ def find_matches(state, redex, control_status=None):
         if isinstance(node, dict):
             node_sort = node.get('_type', node.get('_control'))
             if redex_sort is None or node_sort == redex_sort:
-                bindings = {}
-                if _match_dict(node, redex, bindings):
+                candidates = _match_dict_assignments(node, redex, {}, budget)
+                if not all_assignments:
+                    from itertools import islice
+                    candidates = islice(candidates, 1)
+                for bindings in candidates:
                     key_map = bindings.pop('__key_map__', {})
-                    if control_status is None or is_active(
-                            state, path, control_status):
-                        results.append(Match(
-                            path=path,
-                            bindings=bindings,
-                            key_map=key_map))
+                    if control_status is None or is_active(state, path, control_status):
+                        results.append(Match(path=path, bindings=bindings, key_map=key_map))
             for key, child in node.items():
                 if isinstance(key, str) and not key.startswith('_'):
                     walk(child, path + (key,))

@@ -488,6 +488,10 @@ def dict_values(d):
 
 @dispatch
 def realize(core, schema: Array, encode, path=()):
+    if isinstance(encode, dict) and '_type' in encode:
+        # A native annotated Array declaration is schema + initial state,
+        # not a row-wise mapping. Honor explicit defaults just as Float does.
+        encode = encode.get('_default', default(schema))
     if isinstance(encode, np.ndarray):
         return schema, encode, []
     elif isinstance(encode, dict):
