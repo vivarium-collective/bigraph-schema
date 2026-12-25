@@ -1,16 +1,18 @@
 """C01b: exact build trace, labeled normal-form stopping, and the reduction laws.
 
-Covers the four stopping outcomes (quiescence / no_match / ambiguity / budget), the
+Covers the stopping outcomes (quiescence / no_match / ambiguity / budget / blocked), the
 exact replayable build trace, and the native-fixture laws a well-sorted reduction must
 satisfy — identity, frame preservation, sorted fill (canonical, walk-order-independent),
-confluence / associativity, tensor-interchange, and fresh links — plus leftover-abstract
-detection and the incorrect model (an ambiguous rule set) that is now explicitly
-rejected with its counterexample persisted."""
+rule-order confluence of support-disjoint redexes, tensor-interchange, and fresh links —
+plus leftover-abstract detection. Independence is decided by *support overlap*: two
+redexes at one parent that touch disjoint children reduce independently, while two that
+overlap (here an ancestor/descendant pair) are the incorrect model that is explicitly
+rejected as ambiguity with its counterexample persisted."""
 from bigraph_schema.assembly import ReactionRule, Absent, LinkVar
 from bigraph_schema.compile import leftover_abstract_types
 from bigraph_schema.normal_form import (
     reduce_to_normal_form, BuildStep,
-    QUIESCENCE, NO_MATCH, AMBIGUITY, BUDGET,
+    QUIESCENCE, NO_MATCH, AMBIGUITY, BUDGET, BLOCKED,
 )
 
 # a -> b: fires once per site, then the site no longer matches (quiesces).
@@ -19,6 +21,11 @@ FLIP_AB = ReactionRule(redex={'x': {'_type': 'a'}},
 # a -> a: re-mints the same type, so it never quiesces (non-terminating).
 LOOP = ReactionRule(redex={'x': {'_type': 'a'}},
                     reactum={'x': {'_type': 'a'}}, label='a->a')
+# two rules at one parent touching DISJOINT children -> support-independent.
+FLIP_X = ReactionRule(redex={'x': {'_type': 'a'}},
+                      reactum={'x': {'_type': 'b'}}, label='flip-x')
+FLIP_Y = ReactionRule(redex={'y': {'_type': 'c'}},
+                      reactum={'y': {'_type': 'd'}}, label='flip-y')
 
 
 # ── stopping outcomes ────────────────────────────────────────────────
@@ -29,6 +36,11 @@ def test_no_match_is_the_identity_reduction():
     assert nf.stopping == NO_MATCH and nf.quiescent
     assert nf.trace == ()
     assert nf.state == state and nf.state is not state   # unchanged, but a copy
+
+
+def test_no_match_with_empty_rules_and_zero_budget():
+    nf = reduce_to_normal_form({'n': {'x': {'_type': 'a'}}}, [], max_steps=0)
+    assert nf.stopping == NO_MATCH and nf.trace == ()
 
 
 def test_quiescence_after_firing():
@@ -44,21 +56,41 @@ def test_budget_on_a_nonterminating_rule():
     assert len(nf.trace) == 5                      # ran out of room, still reducible
 
 
-def test_ambiguous_rule_set_is_rejected_with_a_persisted_counterexample():
-    # The incorrect model: two rules both match the SAME site. Strict v1 does NOT pick
-    # one by walk order — it stops and persists which rewrites contend where.
-    flip_x = ReactionRule(redex={'x': {'_type': 'a'}},
-                          reactum={'x': {'_type': 'b'}}, label='flip-x')
-    flip_y = ReactionRule(redex={'y': {'_type': 'c'}},
-                          reactum={'y': {'_type': 'd'}}, label='flip-y')
-    state = {'n': {'x': {'_type': 'a'}, 'y': {'_type': 'c'}}}
+def test_overlapping_redexes_are_rejected_as_ambiguous():
+    # The incorrect model: rule A rebuilds the 'core' subtree at ('cell',); rule B
+    # rewrites the node that lives INSIDE 'core'. Their supports overlap (different
+    # paths, but one is inside the other's write region), so firing one changes whether
+    # the other applies — order-dependent. Strict v1 refuses to choose and persists the
+    # conflicting pair, rather than silently committing to a walk/rule order.
+    A = ReactionRule(redex={'_type': 'cell', 'core': {'_type': 'a'}},
+                     reactum={'_type': 'cell', 'core': {'_type': 'X'}}, label='rebuild-core')
+    B = ReactionRule(redex={'_type': 'a'}, reactum={'_type': 'Y'}, label='flip-a')
+    state = {'cell': {'_type': 'cell', 'core': {'_type': 'a'}}}
 
-    nf = reduce_to_normal_form(state, [flip_x, flip_y])
+    nf = reduce_to_normal_form(state, [A, B])
     assert nf.stopping == AMBIGUITY and not nf.quiescent
     assert nf.state == state                        # nothing applied
     assert nf.counterexample is not None
-    assert nf.counterexample['path'] == ['n']
-    assert {c['rule'] for c in nf.counterexample['contenders']} == {'flip-x', 'flip-y'}
+    assert {c['rule'] for c in nf.counterexample['conflict']} == {'rebuild-core', 'flip-a'}
+    # rule order does not rescue it — the conflict is intrinsic.
+    assert reduce_to_normal_form(state, [B, A]).stopping == AMBIGUITY
+
+
+def test_refused_firing_does_not_mask_independent_progress():
+    # 'collide' would overwrite a surviving sibling (y) — checked_fire refuses it. An
+    # independent valid rewrite must still fire; only once the refused rewrite is the
+    # sole remaining work does the reduction stop, labeled blocked (not an opaque abort).
+    collide = ReactionRule(redex={'x': {'_type': 'a'}},
+                           reactum={'y': {'_type': 'NEW'}}, label='collide')
+    indep = ReactionRule(redex={'z': {'_type': 'q'}},
+                         reactum={'z': {'_type': 'b'}}, label='indep')
+    state = {'A': {'x': {'_type': 'a'}, 'y': {'_type': 'keep'}},
+             'B': {'z': {'_type': 'q'}}}
+
+    nf = reduce_to_normal_form(state, [collide, indep])
+    assert nf.state['B']['z']['_type'] == 'b'       # independent progress happened
+    assert nf.state['A']['y']['_type'] == 'keep'    # the refused clobber never applied
+    assert nf.stopping == BLOCKED and not nf.quiescent
 
 
 # ── exact build trace ────────────────────────────────────────────────
@@ -94,22 +126,27 @@ def test_frame_preservation_leaves_the_untouched_region_identical():
     assert nf.state['keep'] == frame                # the frame is byte-identical
 
 
-def test_confluence_independent_redexes_reach_one_normal_form():
-    # Two independent redexes in disjoint subtrees: both reduce, regardless of order.
-    state = {'a': {'x': {'_type': 'a'}}, 'b': {'x': {'_type': 'a'}}}
-    nf = reduce_to_normal_form(state, [FLIP_AB])
+def test_rule_order_confluence_of_support_disjoint_redexes():
+    # Two DIFFERENT rules touching disjoint children of one parent are independent, so
+    # the normal form does not depend on rule order (not vacuous: distinct rules, shared
+    # parent — exactly the case the earlier path-based model wrongly rejected).
+    state = {'n': {'x': {'_type': 'a'}, 'y': {'_type': 'c'}}}
+    nf = reduce_to_normal_form(state, [FLIP_X, FLIP_Y])
     assert nf.stopping == QUIESCENCE and len(nf.trace) == 2
-    assert nf.state == {'a': {'x': {'_type': 'b'}}, 'b': {'x': {'_type': 'b'}}}
+    assert nf.state['n'] == {'x': {'_type': 'b'}, 'y': {'_type': 'd'}}
+    assert reduce_to_normal_form(state, [FLIP_Y, FLIP_X]).state == nf.state
 
 
 def test_tensor_interchange_reduce_commutes_with_disjoint_union():
-    # reduce(A | B) == reduce(A) | reduce(B) for disjoint A, B.
+    # reduce(A | B) == reduce(A) | reduce(B) for disjoint A, B, under a two-rule set.
     A = {'a': {'x': {'_type': 'a'}}}
-    B = {'b': {'x': {'_type': 'a'}}}
-    whole = reduce_to_normal_form({**A, **B}, [FLIP_AB]).state
-    tensored = {**reduce_to_normal_form(A, [FLIP_AB]).state,
-                **reduce_to_normal_form(B, [FLIP_AB]).state}
+    B = {'b': {'y': {'_type': 'c'}}}
+    rules = [FLIP_X, FLIP_Y]
+    whole = reduce_to_normal_form({**A, **B}, rules).state
+    tensored = {**reduce_to_normal_form(A, rules).state,
+                **reduce_to_normal_form(B, rules).state}
     assert whole == tensored
+    assert whole == {'a': {'x': {'_type': 'b'}}, 'b': {'y': {'_type': 'd'}}}
 
 
 def test_fresh_links_are_distinct_per_firing():
