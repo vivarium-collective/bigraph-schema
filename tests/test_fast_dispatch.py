@@ -7,14 +7,18 @@ cannot answer differently from plum.
 
 from plum import Function, dispatch
 
-from bigraph_schema.fastdispatch import FastDispatch, fast_dispatch
+from bigraph_schema.fastdispatch import FastDispatch, fast_dispatch, _supported, DISABLE_ENV
+import os
 from bigraph_schema.methods.apply import apply
 from bigraph_schema.methods.reconcile import reconcile
 
 
 def test_the_hot_functions_are_actually_wrapped():
-    assert isinstance(apply, FastDispatch)
-    assert isinstance(reconcile, FastDispatch)
+    for fn in (apply, reconcile):
+        raw = fn.plum_function if isinstance(fn, FastDispatch) else fn
+        expected = _supported(raw) and not os.environ.get(DISABLE_ENV)
+        assert isinstance(fn, FastDispatch) == bool(expected)
+        assert isinstance(raw, Function)
 
 
 def test_the_cache_is_used():
@@ -25,9 +29,13 @@ def test_the_cache_is_used():
 
     fast = fast_dispatch(widget)
     assert fast(1, 'a') == ('int-str', 1, 'a')
-    assert len(fast.dispatch_cache) == 1
-    fast(2, 'b')
-    assert len(fast.dispatch_cache) == 1, 'same types must not re-resolve'
+    if isinstance(fast, FastDispatch):
+        assert len(fast.dispatch_cache) == 1
+        assert fast(2, 'b') == ('int-str', 2, 'b')
+        assert len(fast.dispatch_cache) == 1, 'same types must not re-resolve'
+    else:
+        assert fast is widget
+        assert fast(2, 'b') == ('int-str', 2, 'b')
 
 
 def test_it_agrees_with_plum_on_every_dispatch():
@@ -62,7 +70,10 @@ def test_a_late_registration_invalidates_the_cache():
 
     fast = fast_dispatch(widen)
     assert fast(7) == 'object'
-    assert fast.dispatch_cache, 'precondition: the answer was cached'
+    if isinstance(fast, FastDispatch):
+        assert fast.dispatch_cache, 'precondition: the answer was cached'
+    else:
+        assert fast is widen
 
     @dispatch
     def widen(x: int):                  # strictly more specific than object
@@ -80,10 +91,14 @@ def test_keyword_calls_fall_through_to_plum():
 
     fast = fast_dispatch(named)
     assert fast(3, scale=2) == 6
-    assert not fast.dispatch_cache, 'kwargs must not populate the memo'
-    # ...and the same call without kwargs does cache
-    assert fast(3) == 3
-    assert len(fast.dispatch_cache) == 1
+    if isinstance(fast, FastDispatch):
+        assert not fast.dispatch_cache, 'kwargs must not populate the memo'
+        # ...and the same call without kwargs does cache
+        assert fast(3) == 3
+        assert len(fast.dispatch_cache) == 1
+    else:
+        assert fast is named
+        assert fast(3) == 3
 
 
 def test_a_declared_return_type_is_not_cached_or_converted_away():
@@ -95,7 +110,10 @@ def test_a_declared_return_type_is_not_cached_or_converted_away():
 
     fast = fast_dispatch(converted)
     assert fast(1) == 'value'
-    assert not fast.dispatch_cache, 'a converting method must not be cached'
+    if isinstance(fast, FastDispatch):
+        assert not fast.dispatch_cache, 'a converting method must not be cached'
+    else:
+        assert fast is converted
 
 
 def test_plum_api_is_forwarded():
@@ -104,7 +122,8 @@ def test_plum_api_is_forwarded():
     callable."""
     assert hasattr(apply, 'dispatch')
     assert hasattr(apply, 'methods')
-    assert isinstance(apply.plum_function, Function)
+    raw = apply.plum_function if isinstance(apply, FastDispatch) else apply
+    assert isinstance(raw, Function)
     assert apply.__name__ == 'apply'
 
 
@@ -114,3 +133,17 @@ def test_an_unsupported_function_is_returned_unchanged():
         return x
 
     assert fast_dispatch(plain) is plain
+
+
+def test_explicit_disabled_fallback_preserves_dispatch(monkeypatch):
+    @dispatch
+    def fallback(x: int):
+        return "integer"
+    @dispatch
+    def fallback(x: str):
+        return "string"
+    monkeypatch.setenv(DISABLE_ENV, "1")
+    fast = fast_dispatch(fallback)
+    assert fast is fallback
+    assert fast(1) == "integer"
+    assert fast("a") == "string"

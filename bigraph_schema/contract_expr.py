@@ -92,7 +92,7 @@ def _is_seq(value):
         return False
     if isinstance(value, (list, tuple)):
         return True
-    return hasattr(value, '__len__')
+    return hasattr(value, '__len__') and getattr(value, 'ndim', 1) != 0
 
 
 def _broadcast(left, right, fn):
@@ -104,10 +104,22 @@ def _broadcast(left, right, fn):
     if sl and sr:
         if len(left) != len(right):
             raise EvalError(f'length mismatch: {len(left)} vs {len(right)}')
-        return [fn(a, b) for a, b in zip(left, right)]
+        return [_broadcast(a, b, fn) for a, b in zip(left, right)]
     if sl:
-        return [fn(a, right) for a in left]
-    return [fn(left, b) for b in right]
+        return [_broadcast(a, right, fn) for a in left]
+    return [_broadcast(left, b, fn) for b in right]
+
+
+def _flatten_values(value):
+    if _is_seq(value):
+        for child in value:
+            yield from _flatten_values(child)
+    else:
+        yield value
+
+
+def _unary(value, fn):
+    return [_unary(v, fn) for v in value] if _is_seq(value) else fn(value)
 
 
 def _eval(node, env, tol):
@@ -123,7 +135,7 @@ def _eval(node, env, tol):
             raise EvalError(f'no value for path {".".join(node.value)!r}') from None
     if kind == 'neg':
         value = _eval(node.args[0], env, tol)
-        return [-x for x in value] if _is_seq(value) else -value
+        return _unary(value, _operator.neg)
     if kind == 'bin':
         return _broadcast(_eval(node.args[0], env, tol), _eval(node.args[1], env, tol),
                           _ARITH[node.op])
@@ -133,8 +145,8 @@ def _eval(node, env, tol):
     if kind == 'call':
         value = _eval(node.args[0], env, tol)
         if node.op == 'abs':
-            return [abs(x) for x in value] if _is_seq(value) else abs(value)
-        seq = list(value) if _is_seq(value) else [value]
+            return _unary(value, abs)
+        seq = list(_flatten_values(value))
         if node.op == 'sum':
             return sum(seq)
         if node.op in ('min', 'max'):
