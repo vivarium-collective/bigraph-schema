@@ -1839,23 +1839,19 @@ def _remap_keys(tree, key_map):
     return result
 
 
-def fire_rule(state, rule, control_status=None, match_index=0):
-    """Apply a reaction rule to a state.
+def _apply_match(state, rule, match):
+    """Build the reactum for one already-selected ``match`` and substitute it into
+    ``state``, returning ``(new_state, info)``. Pure application — no match selection
+    and no checks; shared by :func:`fire_rule` (legacy) and the checked selection API
+    in :mod:`bigraph_schema.match_select`.
 
-    Finds matches of ``rule.redex`` in ``state``, picks one (by
-    ``match_index``), builds the reactum via instantiation, and
-    substitutes it into the state. Reactum keys are remapped to
-    the original state keys from the match.
-
-    Returns ``(new_state, match)`` or ``(state, None)`` if no match.
+    ``info`` reports, for the checked API to inspect: the keys the reactum added
+    (``replacement_keys``), the state keys the redex consumed (``consumed_keys``), the
+    siblings that survive the firing (``surviving_keys``), and any reactum key that
+    would overwrite a surviving sibling (``collisions`` — a fresh-name clash).
+    :func:`fire_rule`'s behavior is unchanged: it still overwrites, matching the
+    historical semantics; only the checked API acts on ``collisions``.
     """
-    matches = find_matches(state, rule.redex, control_status)
-    if not matches or match_index >= len(matches):
-        return state, None
-
-    match = matches[match_index]
-
-    # Build the replacement from the reactum
     replacement = instantiate(
         rule.reactum, match.bindings, rule.instantiation)
 
@@ -1867,14 +1863,52 @@ def fire_rule(state, rule, control_status=None, match_index=0):
     new_state = copy.deepcopy(state)
     parent = _get_at_path(new_state, match.path) if match.path else new_state
 
+    consumed: set = set()
+    surviving: set = set()
+    collisions: set = set()
     if isinstance(parent, dict):
-        # Remove keys that the redex consumed
-        for redex_key, state_key in match.key_map.items():
-            if state_key is not None and state_key in parent:
-                del parent[state_key]
+        # Keys the redex consumed (deleted below) and the siblings that survive.
+        consumed = {sk for sk in match.key_map.values()
+                    if sk is not None and sk in parent}
+        surviving = {k for k in parent
+                     if isinstance(k, str) and not k.startswith('_')} - consumed
+        # A reactum key that lands on a surviving sibling AND changes its content is a
+        # destructive clobber (a fresh-name clash). A key that re-emits a captured
+        # sibling unchanged — the rest-capture / forest-expansion idiom, where a Site
+        # binds surplus siblings and the reactum spreads them back — is identity, not a
+        # collision, so it is compared out here (``replacement[k] == parent[k]``).
+        collisions = {k for k in replacement
+                      if k in surviving and replacement[k] != parent[k]}
+        for state_key in consumed:
+            del parent[state_key]
         # Add the reactum's keys (now with original state names)
         parent.update(replacement)
 
+    info = {'replacement_keys': set(replacement), 'consumed_keys': consumed,
+            'surviving_keys': surviving, 'collisions': collisions}
+    return new_state, info
+
+
+def fire_rule(state, rule, control_status=None, match_index=0):
+    """Apply a reaction rule to a state.
+
+    Finds matches of ``rule.redex`` in ``state``, picks one (by
+    ``match_index``), builds the reactum via instantiation, and
+    substitutes it into the state. Reactum keys are remapped to
+    the original state keys from the match.
+
+    Returns ``(new_state, match)`` or ``(state, None)`` if no match.
+
+    This is the legacy, unchecked selection (first match by walk order). For
+    deterministic key-based selection with frame / ambiguity / staleness /
+    fresh-name checks, see :mod:`bigraph_schema.match_select`.
+    """
+    matches = find_matches(state, rule.redex, control_status)
+    if not matches or match_index >= len(matches):
+        return state, None
+
+    match = matches[match_index]
+    new_state, _info = _apply_match(state, rule, match)
     return new_state, match
 
 
