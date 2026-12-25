@@ -67,7 +67,8 @@ class MatchSelection:
 def select_match(matches, *, key=None):
     """Deterministically select one match from a matcher result.
 
-    Dedupes ``matches`` by :func:`match_key` (the matcher can return the same
+    Defensively dedupes ``matches`` by :func:`match_key` (today the matcher yields one
+    match per path, so this collapses nothing; it guards a future matcher that emits an
     occurrence more than once under permutation symmetry). With ``key`` given, resolve
     exactly that occurrence (``selected``) or report ``missing`` if it is gone. Without
     ``key``: ``unique`` when there is exactly one distinct match, ``ambiguous`` when
@@ -76,7 +77,9 @@ def select_match(matches, *, key=None):
     by_key = {}
     for m in matches:
         by_key.setdefault(match_key(m), m)
-    candidates = tuple(sorted(by_key))
+    # Sorted by repr for a stable, total order — a match key can hold ``None`` (an
+    # unbound redex key), which is not orderable against ``str`` under a bare sort.
+    candidates = tuple(sorted(by_key, key=repr))
 
     if key is not None:
         chosen = by_key.get(key)
@@ -92,17 +95,34 @@ def select_match(matches, *, key=None):
     return MatchSelection('unique', by_key[only], only, candidates)
 
 
-def frame_check(state, match):
-    """Verify ``match`` still applies to ``state`` — its path resolves to a dict and
-    every key it would consume is present there. Returns ``(ok, reason)``. A match
-    found against an earlier state whose consumed keys have since been removed fails
-    here (a *stale* match), so it is never applied to a context it no longer fits."""
+def _top_consumed_keys(rule, match):
+    """The state keys that :func:`bigraph_schema.assembly._apply_match` would delete at
+    ``match.path`` — the state keys mapped from the redex's *top-level* keys.
+
+    ``match.key_map`` is flattened across every tree level the redex matched (see the
+    inner-map merge in ``_match_dict``), so it also contains deeper keys that live
+    inside the captured subtrees, not at the match path. Only the direct keys of
+    ``rule.redex`` are consumed at the parent; the nested ones must not be required to
+    be present there."""
+    redex = getattr(rule, 'redex', None)
+    top = {k for k in redex if isinstance(k, str) and not k.startswith('_')} \
+        if isinstance(redex, dict) else set()
+    return {match.key_map[k] for k in top if match.key_map.get(k) is not None}
+
+
+def frame_check(state, rule, match):
+    """Verify ``match`` still applies to ``state`` under ``rule`` — its path resolves to
+    a dict and every *top-level* key the redex would consume there is still present (see
+    :func:`_top_consumed_keys`: nested redex keys are matched deeper in captured
+    subtrees, not at the match path, so they are not required here). Returns
+    ``(ok, reason)``. A match found against an earlier state whose top-level consumed
+    keys have since been removed fails here (a *stale* match), so it is never applied to
+    a context it no longer fits."""
     parent = _get_at_path(state, match.path) if match.path else state
     if not isinstance(parent, dict):
         return False, f'match path {tuple(match.path)} is not a dict in this state'
     missing = sorted(
-        str(sk) for sk in match.key_map.values()
-        if sk is not None and sk not in parent)
+        str(sk) for sk in _top_consumed_keys(rule, match) if sk not in parent)
     if missing:
         return False, f'consumed keys no longer present: {missing}'
     return True, ''
@@ -140,7 +160,7 @@ def checked_fire(state, rule, *, control_status=None, key=None, match=None):
     not affected.
     """
     if match is not None:
-        ok, reason = frame_check(state, match)
+        ok, reason = frame_check(state, rule, match)
         if not ok:
             return CheckedFiring('stale', state, match, match_key(match), reason)
         chosen, chosen_key = match, match_key(match)

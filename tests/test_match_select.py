@@ -3,7 +3,9 @@ content-addressed and reproducible (not positional), that the four problematic c
 missing, ambiguous, stale, fresh-name collision — are each reported as an explicit
 outcome rather than silently fired or taken as "the first match", and that the legacy
 ``fire_rule`` behavior is unchanged."""
-from bigraph_schema.assembly import ReactionRule, find_matches, fire_rule
+from bigraph_schema.assembly import (
+    ReactionRule, Site, Absent, find_matches, fire_rule,
+)
 from bigraph_schema.match_select import (
     match_key, select_match, frame_check, checked_fire,
 )
@@ -55,12 +57,56 @@ def test_stale_match_is_rejected_against_a_mutated_state():
     match = find_matches(state1, FLIP.redex)[0]
     # the context the match was found in is gone: 'x' has been removed.
     state2 = {'n': {}}
-    ok, reason = frame_check(state2, match)
+    ok, reason = frame_check(state2, FLIP, match)
     assert ok is False and 'no longer present' in reason
 
     result = checked_fire(state2, FLIP, match=match)
     assert result.outcome == 'stale'
     assert result.state is state2                     # not applied
+
+
+def test_frame_check_allows_nested_redex_and_catches_real_staleness():
+    # A redex deeper than one level flattens its key_map across tree levels
+    # (here {'x': 'x', 'inner': 'inner'}), but only the TOP-LEVEL key 'x' is consumed
+    # at the match path — 'inner' lives inside x's subtree. frame_check must not demand
+    # 'inner' as a direct child of the parent, or every nested match reads as stale.
+    rule = ReactionRule(
+        redex={'x': {'_type': 'box', 'inner': Site()}},
+        reactum={'x': {'_type': 'box2', 'inner': Site()}},
+        instantiation={'inner': 'inner'}, label='flip-box')
+    state = {'n': {'x': {'_type': 'box', 'inner': {'_type': 'thing'}}}}
+    match = find_matches(state, rule.redex)[0]
+    assert 'inner' in match.key_map                   # the flattened deeper key
+
+    ok, _ = frame_check(state, rule, match)            # fresh match: valid, not stale
+    assert ok is True
+    assert checked_fire(state, rule, match=match).outcome == 'fired'
+
+    # genuine staleness is still caught: the top-level consumed key is gone
+    assert frame_check({'n': {}}, rule, match)[0] is False
+    assert checked_fire({'n': {}}, rule, match=match).outcome == 'stale'
+
+
+def test_rest_capture_reemit_is_not_a_collision():
+    # The rest-capture / forest-expansion idiom: a Site binds surplus siblings
+    # (cell_a, cell_b) and the reactum spreads them back unchanged while minting a new
+    # 'field' store. The re-emitted siblings land in the replacement AND survive the
+    # firing, but they re-emit their own content, so this is identity, not a fresh-name
+    # clobber — checked_fire must FIRE it, not reject it.
+    mk = lambda r: {'_type': 'cell_type', 'secretes': {'_type': 'secretes', 'rate': r}}
+    state = {'tissue': {'_type': 'tissue', 'cell_a': mk(0.1), 'cell_b': mk(0.2)}}
+    mint = ReactionRule(
+        redex={'_type': 'tissue', 'rest': Site(), 'field': Absent()},
+        reactum={'_type': 'tissue', 'rest': Site(),
+                 'field': {'_type': 'map[float]', '_value': {}}},
+        instantiation={'rest': 'rest'}, label='mint tissue field')
+
+    result = checked_fire(state, mint)
+    assert result.outcome == 'fired'
+    tissue = result.state['tissue']
+    assert tissue['field']['_type'] == 'map[float]'   # new store minted
+    assert tissue['cell_a']['secretes']['rate'] == 0.1   # siblings re-emitted intact
+    assert tissue['cell_b']['secretes']['rate'] == 0.2
 
 
 def test_fresh_name_collision_is_rejected():

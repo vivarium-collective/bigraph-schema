@@ -1872,8 +1872,13 @@ def _apply_match(state, rule, match):
                     if sk is not None and sk in parent}
         surviving = {k for k in parent
                      if isinstance(k, str) and not k.startswith('_')} - consumed
-        # A reactum key landing on a surviving sibling would silently overwrite it.
-        collisions = {k for k in replacement if k in surviving}
+        # A reactum key that lands on a surviving sibling AND changes its content is a
+        # destructive clobber (a fresh-name clash). A key that re-emits a captured
+        # sibling unchanged — the rest-capture / forest-expansion idiom, where a Site
+        # binds surplus siblings and the reactum spreads them back — is identity, not a
+        # collision, so it is compared out here (``replacement[k] == parent[k]``).
+        collisions = {k for k in replacement
+                      if k in surviving and replacement[k] != parent[k]}
         for state_key in consumed:
             del parent[state_key]
         # Add the reactum's keys (now with original state names)
