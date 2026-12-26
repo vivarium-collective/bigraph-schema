@@ -605,7 +605,6 @@ def resolve_array_path(array: Array, update, path=None):
                 subupdate = update.get(head)
             else:
                 subupdate = update
-                # raise Exception(f'resolving array with incompatible schema:\\n{array}\\n{update}')
 
             subschema = resolve(data_schema, subupdate, path=path[1:])
             dtype = schema_dtype(subschema)

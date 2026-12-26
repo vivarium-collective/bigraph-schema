@@ -71,14 +71,6 @@ def generalize(current: Node, update: Empty):
 def generalize(current: Wrap, update: Wrap):
     value = generalize(current._value, update._value)
     return value
-    # if type(current) == type(update):
-    #     return type(current)(_value=value)
-    # elif issubclass(current_type, update_type):
-    #     return generalize_subclass(current, update)
-    # elif issubclass(update_type, current_type):
-    #     return generalize_subclass(update, current)
-    # else:
-    #     return update
 
 @dispatch
 def generalize(current: Wrap, update: Node):
