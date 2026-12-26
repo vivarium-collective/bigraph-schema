@@ -55,3 +55,15 @@ def test_resolve_docstring_fallback_then_none_safe():
     assert resolve_contract(_Bare()).summary == "Plain docstring, no math."
     assert resolve_contract(None) is None
     assert resolve_contract(object()) is None
+
+
+def test_coupling_declaration_is_carried_and_serialized():
+    """Optional per-direction/port coupling declaration (quantity/basis/frame/
+    axes/domain and update mode), empty by default and asdict-serialized."""
+    assert ProcessContract().coupling == {}          # default empty -> back-compat
+    c = ProcessContract(
+        face={"inputs": {"x": "float"}, "outputs": {"y": "float"}},
+        coupling={"inputs": {"x": {"quantity": "mass", "mode": "read"}},
+                  "outputs": {"y": {"quantity": "mass", "mode": "delta"}}})
+    assert c.coupling["outputs"]["y"]["mode"] == "delta"
+    assert c.to_dict()["coupling"] == c.coupling     # round-trips via asdict
