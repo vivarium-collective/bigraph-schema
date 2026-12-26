@@ -233,7 +233,6 @@ def infer(core, value: dict, path: tuple = ()):
             schema = Map(_value=map_value)
             return set_default(schema, value), merges
         else:
-            # return Place(_default=value, _subnodes=subvalues)
             return subvalues, merges
 
 @dispatch

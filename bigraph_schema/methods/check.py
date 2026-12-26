@@ -221,7 +221,6 @@ def check(schema: dict, state):
             continue
         if key not in state:
             continue
-            # return False
         elif not check(subschema, state[key]):
             return False
 

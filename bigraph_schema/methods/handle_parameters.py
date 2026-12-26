@@ -212,9 +212,6 @@ def reify_schema(core, schema: Array, parameters):
     # array[float[fg]] becomes Array(_data=float, _units='fg').
     if isinstance(data_schema, Number) and data_schema._units:
         schema._units = data_schema._units
-    # if isinstance(data, Node):
-    #     data = core.render(data)
-    # schema._data = nf.descr_to_dtype(data)
     dtype = schema_dtype(data)
     if isinstance(dtype, Array):
         schema = replace(schema, **{'_shape': schema._shape + dtype._shape})
