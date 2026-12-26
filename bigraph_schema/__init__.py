@@ -20,6 +20,42 @@ from bigraph_schema.core import Core, allocate_core
 import bigraph_schema.methods
 
 
+__all__ = [
+    # re-exported from submodules
+    "Edge",
+    "ProcessContract",
+    "resolve_contract",
+    "safe_import",
+    "check_resolved",
+    "module_allowed",
+    "ImportPermissionError",
+    "local_lookup_module",
+    "iter_link_addresses",
+    "registry_dependent_addresses",
+    "unresolvable_addresses",
+    "assert_portable_addresses",
+    "BASE_TYPES",
+    "resolve_path",
+    "deep_merge",
+    "make_default",
+    "Core",
+    "allocate_core",
+    # defined in this module
+    "get_path",
+    "establish_path",
+    "set_path",
+    "transform_path",
+    "hierarchy_depth",
+    "is_schema_key",
+    "strip_schema_keys",
+    "class_address",
+    "tuples_to_lists",
+    "make_arrays_writeable",
+    "capture_object_state",
+    "restore_object_value",
+]
+
+
 def get_path(tree, path):
     """
     Given a tree and a path, find the subtree at that path
