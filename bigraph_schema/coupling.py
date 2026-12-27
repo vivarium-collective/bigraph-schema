@@ -27,6 +27,14 @@ from bigraph_schema.schema import (
 UPDATE_MODES = frozenset(
     {'add', 'replace', 'keep', 'or', 'and', 'xor', 'append', 'union', 'merge'})
 
+#: The explicit boolean-combine modes. When a producer and a store BOTH declare
+#: one of these and they differ, the store combines the update differently than
+#: the producer declared — a shift (Phase 2). A plain producer (mode ``replace``/
+#: ``add``) into a combine store is NOT this case: it declared no combination, so
+#: a legitimate aggregation (e.g. a boolean OR-ing into a shared flag) is not
+#: flagged.
+_COMBINE_MODES = ('or', 'and', 'xor')
+
 
 @dataclass(frozen=True)
 class Coupling:
@@ -131,6 +139,15 @@ def couples(producer: Coupling, store: Coupling) -> CoupleResult:
     if producer.update_mode is None or store.update_mode is None:
         return CoupleResult(ok=True, reason=None)
     if store.update_mode in ('replace', 'keep') and store.update_mode != producer.update_mode:
+        reason = (
+            f'the producer declares {producer.update_mode} '
+            f'({_DESCRIBE.get(producer.update_mode, producer.update_mode)}) '
+            f'but the store {_DESCRIBE.get(store.update_mode, store.update_mode)}')
+        return CoupleResult(ok=False, reason=reason)
+    # Phase 2: both sides are explicit boolean-combine modes that differ — the
+    # store combines the update differently than the producer declared.
+    if producer.update_mode in _COMBINE_MODES and store.update_mode in _COMBINE_MODES \
+            and producer.update_mode != store.update_mode:
         reason = (
             f'the producer declares {producer.update_mode} '
             f'({_DESCRIBE.get(producer.update_mode, producer.update_mode)}) '
