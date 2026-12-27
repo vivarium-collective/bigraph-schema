@@ -90,3 +90,14 @@ def test_couples():
 
     # the reason names the producer's mode on a real shift
     assert 'add' in couples(C('add', None), C('replace', None)).reason
+
+
+# ---------------------------------------------------------------------------
+# Task 3: public exports
+# ---------------------------------------------------------------------------
+
+def test_public_exports():
+    """The coupling kernel is reachable from the package root."""
+    import bigraph_schema as bs
+
+    assert all(hasattr(bs, n) for n in ('coupling_of', 'couples', 'Coupling', 'CoupleResult'))

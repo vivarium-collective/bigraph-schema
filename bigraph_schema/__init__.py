@@ -16,6 +16,7 @@ from bigraph_schema.protocols import (
 
 from bigraph_schema.schema import BASE_TYPES, resolve_path, deep_merge, make_default
 from bigraph_schema.core import Core, allocate_core
+from bigraph_schema.coupling import coupling_of, couples, Coupling, CoupleResult
 
 import bigraph_schema.methods
 
@@ -40,6 +41,10 @@ __all__ = [
     "make_default",
     "Core",
     "allocate_core",
+    "coupling_of",
+    "couples",
+    "Coupling",
+    "CoupleResult",
     # defined in this module
     "get_path",
     "establish_path",
