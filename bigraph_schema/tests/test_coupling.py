@@ -92,6 +92,30 @@ def test_couples():
     assert 'add' in couples(C('add', None), C('replace', None)).reason
 
 
+def test_couples_boolean_combine_mismatch_is_a_shift():
+    """Phase 2: when BOTH producer and store are explicit boolean-combine modes
+    (or/and/xor) that differ, the store applies a different combination than the
+    producer declared — a shift. A plain producer (mode 'replace'/'add') into a
+    combine store is NOT this case (it did not declare a combine), so it stays
+    unflagged, preserving the Phase-1 parity (boolean->or aggregation is legit)."""
+    from bigraph_schema.coupling import Coupling as C, couples
+
+    combines = ('or', 'and', 'xor')
+    for p in combines:
+        for s in combines:
+            # differing combine modes -> shift; the same combine -> compatible
+            assert couples(C(p, None), C(s, None)).ok is (p == s), (p, s)
+
+    # a non-combine producer into a combine store is NOT a Phase-2 shift
+    assert couples(C('replace', None), C('or', None)).ok is True
+    assert couples(C('add', None), C('or', None)).ok is True
+    # a combine producer into a replace/keep store stays a Phase-1 shift
+    assert couples(C('or', None), C('replace', None)).ok is False
+    # the reason names both combine modes on a real combine shift
+    reason = couples(C('or', None), C('and', None)).reason
+    assert 'or' in reason and 'and' in reason
+
+
 def test_couples_skips_by_class_not_mode(core):
     """The own-rule skip is for self-asserting wrappers (Overwrite/Const/Quote),
     a class fact — NOT for any producer whose mode is replace/keep.
