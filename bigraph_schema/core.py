@@ -1313,6 +1313,10 @@ class Core:
 
             # Fall back to storing port schema and wires for view_ports
             return ('ports', ports_schema, wires, parent_path)
+        except DimensionalityError:
+            # incompatible declared units are a real wire error; do not let the
+            # broad fallback below swallow them into a slow-path None (3b)
+            raise
         except Exception:
             return None
 
@@ -1325,9 +1329,10 @@ class Core:
         - one side is 'dimensionless' (treated as unitless passthrough)
 
         Otherwise, uses pint at compile time to compute the scalar
-        conversion factor. Raises if units are incompatible
-        (e.g. fg → mol) — caller catches and falls back to 1.0,
-        but this should ideally surface as a wire validation error.
+        conversion factor. Raises ``DimensionalityError`` if units are
+        incompatible (e.g. fg → mol); the precompile wrappers re-raise it
+        (3b) so it surfaces as a build-time wire error rather than silently
+        passing as 1.0.
         """
         if not src_units or not dst_units:
             return 1.0
@@ -1544,6 +1549,10 @@ class Core:
 
             self._link_cache[tuple(link_path)] = compiled
             return compiled
+        except DimensionalityError:
+            # incompatible declared units are a real wire error; do not let the
+            # broad fallback below swallow them into a slow-path None (3b)
+            raise
         except Exception:
             return None
 

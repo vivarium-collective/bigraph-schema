@@ -256,21 +256,35 @@ the same silent failure as the one-sided passthrough. Only *compatible* units (`
 real conversion. So the units gap is broader than "one-sided," and the incompatible case is the
 safest, highest-value thing to flag (dimensionally impossible, zero false positives).
 
-Phase 3 was therefore built as **two complementary layers** (user-approved scope):
+Phase 3 was therefore built as **two complementary layers** (user-approved scope), with the
+division of labour sharpened by a fresh-review pass (below):
 
+- **3b — core fix (always-on, scoped to `DimensionalityError`).** `_compute_unit_scale`'s two
+  wire-scale sites (`_collect_view_scales`, `precompile_project`) re-raise `DimensionalityError`
+  instead of swallowing it to 1.0; **and the precompile wrappers that call them
+  (`precompile_view`, `precompile_link`) re-raise it too**, so it is not re-swallowed by their
+  broad `except Exception: return None` fallback. The result: a composite wiring dimensionally-
+  incompatible units (`fg → mol`) fails to **build** (the error surfaces through `_compile_links`)
+  rather than running silently with a wrong magnitude. Benign exceptions (unparseable units,
+  traversal misses) still fall back to 1.0. Behavior-changing by design — such a composite was
+  already producing wrong numbers.
 - **3a — static audit (advisory, additive).** `couples` gains a **dimension axis**, judged
-  independent of update mode: a shift is (i) one-sided declared units, or (ii) both-declared-
-  but-dimensionally-incompatible units (a pint `DimensionalityError`; unknown/unparseable unit
-  strings are *not* judged here — that is the face audit's `bad_units`). Compatible pairs and
-  same/neither are never flagged. `wire_check` surfaces this through the existing
-  `check_wires` `off`/`record`/`raise` modes.
-- **3b — core fix (always-on, scoped to `DimensionalityError`).** The two wire-scale catch
-  sites re-raise `DimensionalityError` instead of swallowing it; benign exceptions
-  (unparseable units, traversal misses) still fall back to 1.0. This makes incompatible units a
-  hard wire error at project/compile time, matching `_compute_unit_scale`'s own docstring. It is
-  behavior-changing: a composite that silently ran with incompatible units now raises — chosen
-  deliberately, since such a composite was already producing wrong numbers.
+  independent of update mode: it flags **one-sided declared units** (the case 3b leaves as a
+  benign 1.0 passthrough, so only the audit catches it). It also judges incompatible units for
+  kernel completeness and defense-in-depth, but in practice 3b blocks an incompatible composite
+  at build, so the audit only ever *reaches* the one-sided case on a buildable composite.
+  `dimensionless` on either side is **not** a shift (core short-circuits it to 1.0; flagging it
+  would disagree with core and 3b). Unknown/unparseable unit strings are not judged here (the
+  face audit's `bad_units`). `wire_check` surfaces shifts through the existing `check_wires`
+  `off`/`record`/`raise` modes.
+
+**Review-driven corrections (applied):** (1) the first 3b cut re-raised only at the inner scale
+sites, where the error was re-swallowed by `precompile_view`/`precompile_link` — leaving 3b inert
+end-to-end; the fix threads the re-raise through both wrappers, verified by a `Composite`-level
+test (not just the inner methods). (2) the dimension axis initially flagged `dimensionless` as a
+shift (it sent `dimensionless` to pint, which raised) — corrected to mirror core's short-circuit.
 
 Deferred: Phase 4 (structural re-check); the positive per-store resolved-coupling *guarantee*
 surface; the own-rule producer still short-circuits the dimension axis (harmless in practice —
-`coupling_of` of a wrapper carries no `_units`).
+`coupling_of` of a wrapper carries no `_units`); a units-driven shift that coincides with a
+`replace`/`keep`/`combine` leaf renders with the mode, not the units (near-unreachable).

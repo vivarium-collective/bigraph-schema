@@ -143,6 +143,21 @@ def test_couples_dimension_one_sided_and_incompatible():
     assert 'unit' in couples(C('add', 'mg'), C('add', None)).reason.lower()
 
 
+def test_couples_dimensionless_is_benign():
+    """Phase 3: 'dimensionless' is core's intentional unitless passthrough
+    (``_compute_unit_scale`` short-circuits it to 1.0 and never raises) — the
+    dimension axis must not flag it on either side, or 3a would report a shift
+    where core and 3b see none.
+    """
+    from bigraph_schema.coupling import Coupling as C, couples
+
+    assert couples(C('add', 'dimensionless'), C('add', 'mol')).ok is True
+    assert couples(C('add', 'mol'), C('add', 'dimensionless')).ok is True
+    assert couples(C('add', 'dimensionless'), C('add', None)).ok is True
+    assert couples(C('add', None), C('add', 'dimensionless')).ok is True
+    assert couples(C('add', 'dimensionless'), C('add', 'dimensionless')).ok is True
+
+
 def test_couples_skips_by_class_not_mode(core):
     """The own-rule skip is for self-asserting wrappers (Overwrite/Const/Quote),
     a class fact — NOT for any producer whose mode is replace/keep.

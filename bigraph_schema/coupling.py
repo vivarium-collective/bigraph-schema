@@ -150,7 +150,13 @@ def _dimension_shift(producer_units, store_units) -> Optional[str]:
     Flags the two cases core passes silently as scale 1.0: exactly one side
     declares units (passthrough), and both declare dimensionally-incompatible
     units. Compatible units are converted by core and never flagged.
+
+    ``dimensionless`` on either side is core's intentional unitless passthrough
+    (``_compute_unit_scale`` short-circuits it to 1.0 and never raises), so it is
+    never a shift — flagging it would disagree with core and with 3b.
     """
+    if producer_units == 'dimensionless' or store_units == 'dimensionless':
+        return None
     if bool(producer_units) != bool(store_units):
         declared = producer_units or store_units
         return (f'one side declares units ({declared}) and the other declares '
