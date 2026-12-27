@@ -244,3 +244,33 @@ as the prior contract layers were.
   `dimension` — only the two inferred keys are exercised now; the rest are reserved.
 - Test layout mirroring the existing contract layers (per-repo TDD, paired-env integration,
   adversarial soundness probes).
+
+## Phase 3 — units, as built (2026-12-27; corrects a design assumption)
+
+An empirical probe (unit wirings built as real composites + direct `_compute_unit_scale`
+calls) **falsified this design's assumption that "core raises on incompatible units."** It does
+not: both wire-scale sites (`_collect_view_scales`, `precompile_project`) wrap
+`_compute_unit_scale` in `except Exception: 1.0`, so a pint `DimensionalityError` (e.g.
+`fg → mol`) is **swallowed to scale 1.0** and the composite runs silently with a wrong value —
+the same silent failure as the one-sided passthrough. Only *compatible* units (`mg → g`) get a
+real conversion. So the units gap is broader than "one-sided," and the incompatible case is the
+safest, highest-value thing to flag (dimensionally impossible, zero false positives).
+
+Phase 3 was therefore built as **two complementary layers** (user-approved scope):
+
+- **3a — static audit (advisory, additive).** `couples` gains a **dimension axis**, judged
+  independent of update mode: a shift is (i) one-sided declared units, or (ii) both-declared-
+  but-dimensionally-incompatible units (a pint `DimensionalityError`; unknown/unparseable unit
+  strings are *not* judged here — that is the face audit's `bad_units`). Compatible pairs and
+  same/neither are never flagged. `wire_check` surfaces this through the existing
+  `check_wires` `off`/`record`/`raise` modes.
+- **3b — core fix (always-on, scoped to `DimensionalityError`).** The two wire-scale catch
+  sites re-raise `DimensionalityError` instead of swallowing it; benign exceptions
+  (unparseable units, traversal misses) still fall back to 1.0. This makes incompatible units a
+  hard wire error at project/compile time, matching `_compute_unit_scale`'s own docstring. It is
+  behavior-changing: a composite that silently ran with incompatible units now raises — chosen
+  deliberately, since such a composite was already producing wrong numbers.
+
+Deferred: Phase 4 (structural re-check); the positive per-store resolved-coupling *guarantee*
+surface; the own-rule producer still short-circuits the dimension axis (harmless in practice —
+`coupling_of` of a wrapper carries no `_units`).

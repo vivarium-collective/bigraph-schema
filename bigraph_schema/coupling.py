@@ -122,6 +122,46 @@ class CoupleResult:
     reason: Optional[str]
 
 
+def _units_incompatible(producer_units: str, store_units: str) -> bool:
+    """True iff both unit strings are declared and pint cannot convert between
+    them (a ``DimensionalityError`` — e.g. mass vs amount).
+
+    An unknown / unparseable unit string is NOT judged incompatible: that is a
+    separate concern (``bad_units`` in the face audit), and core treats it as a
+    benign 1.0 passthrough, so the coupling axis must not re-flag it here.
+    """
+    try:
+        from bigraph_schema.units import units as _ureg
+        from pint import DimensionalityError
+    except Exception:
+        return False
+    try:
+        (1.0 * _ureg(producer_units)).to(_ureg(store_units))
+        return False  # convertible — core converts on the wire, not a shift
+    except DimensionalityError:
+        return True
+    except Exception:
+        return False  # unparseable etc. — not the dimension axis's judgment
+
+
+def _dimension_shift(producer_units, store_units) -> Optional[str]:
+    """The dimension (units) verdict for one level, or ``None`` when compatible.
+
+    Flags the two cases core passes silently as scale 1.0: exactly one side
+    declares units (passthrough), and both declare dimensionally-incompatible
+    units. Compatible units are converted by core and never flagged.
+    """
+    if bool(producer_units) != bool(store_units):
+        declared = producer_units or store_units
+        return (f'one side declares units ({declared}) and the other declares '
+                f'none, so the value passes through unconverted')
+    if producer_units and store_units and producer_units != store_units \
+            and _units_incompatible(producer_units, store_units):
+        return (f'the producer declares units {producer_units} but the store '
+                f'declares {store_units}, which are dimensionally incompatible')
+    return None
+
+
 def couples(producer: Coupling, store: Coupling) -> CoupleResult:
     """Decide, at one level, whether ``producer``'s updates survive ``store``'s
     apply unchanged — the per-level decision ``wire_check.iter_shifts`` makes.
@@ -129,28 +169,37 @@ def couples(producer: Coupling, store: Coupling) -> CoupleResult:
     A producer that states its own rule (a self-asserting wrapper — ``overwrite``,
     ``const``, ``quote``) is honoured by the engine and never flagged; this is a
     class fact (``states_own_rule``), not its ``update_mode`` — a plain ``string``
-    or ``boolean`` has mode ``replace`` yet is not self-asserting. When either
-    mode is unjudged (``None``) the pair is not judged. Otherwise a shift is a
-    store that *replaces* or *keeps* an update the producer declares otherwise.
-    Dimension is not judged in Phase 1.
+    or ``boolean`` has mode ``replace`` yet is not self-asserting.
+
+    Two axes are judged. **Update mode** (judged only when both modes are known):
+    a shift is a store that *replaces*/*keeps* an update the producer declares
+    otherwise (Phase 1), or a store that *combines* it differently via a differing
+    ``or``/``and``/``xor`` mode (Phase 2). **Dimension (units)** (always judged):
+    a shift is one-sided declared units or both-declared-but-incompatible units —
+    the cases core passes silently as 1.0; compatible units it converts and are
+    never flagged (Phase 3).
     """
     if producer.states_own_rule:
         return CoupleResult(ok=True, reason=None)
-    if producer.update_mode is None or store.update_mode is None:
-        return CoupleResult(ok=True, reason=None)
-    if store.update_mode in ('replace', 'keep') and store.update_mode != producer.update_mode:
-        reason = (
-            f'the producer declares {producer.update_mode} '
-            f'({_DESCRIBE.get(producer.update_mode, producer.update_mode)}) '
-            f'but the store {_DESCRIBE.get(store.update_mode, store.update_mode)}')
-        return CoupleResult(ok=False, reason=reason)
-    # Phase 2: both sides are explicit boolean-combine modes that differ — the
-    # store combines the update differently than the producer declared.
-    if producer.update_mode in _COMBINE_MODES and store.update_mode in _COMBINE_MODES \
-            and producer.update_mode != store.update_mode:
-        reason = (
-            f'the producer declares {producer.update_mode} '
-            f'({_DESCRIBE.get(producer.update_mode, producer.update_mode)}) '
-            f'but the store {_DESCRIBE.get(store.update_mode, store.update_mode)}')
-        return CoupleResult(ok=False, reason=reason)
+    # update-mode axis — judged only when both modes are known
+    if producer.update_mode is not None and store.update_mode is not None:
+        if store.update_mode in ('replace', 'keep') and store.update_mode != producer.update_mode:
+            reason = (
+                f'the producer declares {producer.update_mode} '
+                f'({_DESCRIBE.get(producer.update_mode, producer.update_mode)}) '
+                f'but the store {_DESCRIBE.get(store.update_mode, store.update_mode)}')
+            return CoupleResult(ok=False, reason=reason)
+        # Phase 2: both sides are explicit boolean-combine modes that differ — the
+        # store combines the update differently than the producer declared.
+        if producer.update_mode in _COMBINE_MODES and store.update_mode in _COMBINE_MODES \
+                and producer.update_mode != store.update_mode:
+            reason = (
+                f'the producer declares {producer.update_mode} '
+                f'({_DESCRIBE.get(producer.update_mode, producer.update_mode)}) '
+                f'but the store {_DESCRIBE.get(store.update_mode, store.update_mode)}')
+            return CoupleResult(ok=False, reason=reason)
+    # Phase 3: dimension (units) axis — judged independent of update mode.
+    dimension_reason = _dimension_shift(producer.dimension, store.dimension)
+    if dimension_reason is not None:
+        return CoupleResult(ok=False, reason=dimension_reason)
     return CoupleResult(ok=True, reason=None)

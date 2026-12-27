@@ -116,6 +116,33 @@ def test_couples_boolean_combine_mismatch_is_a_shift():
     assert 'or' in reason and 'and' in reason
 
 
+def test_couples_dimension_one_sided_and_incompatible():
+    """Phase 3: the dimension (units) axis, independent of update mode.
+
+    One-sided declared units (silent passthrough) and both-declared-but-
+    dimensionally-incompatible units are shifts. Compatible units (core converts
+    on the wire) and same/neither units are fine — never re-flagged.
+    """
+    from bigraph_schema.coupling import Coupling as C, couples
+
+    # one-sided: exactly one side declares units -> passthrough shift
+    assert couples(C('add', 'mg'), C('add', None)).ok is False
+    assert couples(C('add', None), C('add', 'mg')).ok is False
+    # both declared but dimensionally incompatible (mass vs amount) -> shift
+    assert couples(C('add', 'fg'), C('add', 'mol')).ok is False
+    # both declared and compatible (core converts mg<->g) -> fine
+    assert couples(C('add', 'mg'), C('add', 'g')).ok is True
+    # same units / neither -> fine
+    assert couples(C('add', 'mg'), C('add', 'mg')).ok is True
+    assert couples(C('add', None), C('add', None)).ok is True
+    # an unknown unit string is NOT judged incompatible (benign, like core)
+    assert couples(C('add', 'mg'), C('add', 'not_a_unit_xyz')).ok is True
+    # the units axis is judged even when a mode is unjudged (None)
+    assert couples(C(None, 'mg'), C(None, None)).ok is False
+    # the reason names units on a one-sided shift
+    assert 'unit' in couples(C('add', 'mg'), C('add', None)).reason.lower()
+
+
 def test_couples_skips_by_class_not_mode(core):
     """The own-rule skip is for self-asserting wrappers (Overwrite/Const/Quote),
     a class fact — NOT for any producer whose mode is replace/keep.
