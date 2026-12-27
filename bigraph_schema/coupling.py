@@ -77,3 +77,52 @@ def coupling_of(schema: Any) -> Coupling:
     return Coupling(
         update_mode=_update_mode(schema),
         dimension=(getattr(schema, '_units', '') or None))
+
+
+#: Human phrasing of each update mode, for a shift's reason. Mirrors
+#: ``process_bigraph.wire_check._DESCRIBE``.
+_DESCRIBE = {
+    'add': 'updates that are added',
+    'append': 'updates that are appended',
+    'union': 'updates that are merged into a set',
+    'merge': 'updates that are merged key by key',
+    'or': 'updates that are combined with "or"',
+    'and': 'updates that are combined with "and"',
+    'xor': 'updates that are combined with "xor"',
+    'replace': 'replaces its value with each update',
+    'keep': 'is constant and ignores updates',
+}
+
+
+@dataclass(frozen=True)
+class CoupleResult:
+    """Whether a producer's updates survive a store's apply unchanged.
+
+    ``reason`` names the producer's declared mode and the store's applied mode
+    when they do not couple, and is ``None`` when ``ok``.
+    """
+
+    ok: bool
+    reason: Optional[str]
+
+
+def couples(producer: Coupling, store: Coupling) -> CoupleResult:
+    """Decide, at one level, whether ``producer``'s updates survive ``store``'s
+    apply unchanged — the per-level decision ``wire_check.iter_shifts`` makes.
+
+    A producer that states its own rule (``replace``/``keep``) is honoured by the
+    engine and never flagged. When either mode is unjudged (``None``) the pair is
+    not judged. Otherwise a shift is a store that *replaces* or *keeps* an update
+    the producer declares otherwise. Dimension is not judged in Phase 1.
+    """
+    if producer.update_mode in ('replace', 'keep'):
+        return CoupleResult(ok=True, reason=None)
+    if producer.update_mode is None or store.update_mode is None:
+        return CoupleResult(ok=True, reason=None)
+    if store.update_mode in ('replace', 'keep') and store.update_mode != producer.update_mode:
+        reason = (
+            f'the producer declares {producer.update_mode} '
+            f'({_DESCRIBE.get(producer.update_mode, producer.update_mode)}) '
+            f'but the store {_DESCRIBE.get(store.update_mode, store.update_mode)}')
+        return CoupleResult(ok=False, reason=reason)
+    return CoupleResult(ok=True, reason=None)

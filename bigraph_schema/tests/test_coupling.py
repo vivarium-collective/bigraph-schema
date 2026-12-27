@@ -57,3 +57,36 @@ def test_coupling_of_dimension_from_units(core):
 
     assert coupling_of(core.access({'_type': 'float', '_units': 'mg'})).dimension == 'mg'
     assert coupling_of(core.access('float')).dimension is None
+
+
+# ---------------------------------------------------------------------------
+# Task 2: couples(producer, store) -> CoupleResult
+# ---------------------------------------------------------------------------
+
+def test_couples():
+    """The per-level decision wire_check.iter_shifts makes, over descriptors."""
+    from bigraph_schema.coupling import Coupling as C, couples
+
+    # the shift: an additive producer into a store that replaces or keeps
+    assert couples(C('add', None), C('replace', None)).ok is False
+    assert couples(C('add', None), C('keep', None)).ok is False
+
+    # same mode -> fine
+    assert couples(C('add', None), C('add', None)).ok is True
+    assert couples(C('replace', None), C('replace', None)).ok is True
+
+    # a producer that states its own rule is honoured, never flagged (#319 skip);
+    # an overwrite output into an additive store is safe
+    assert couples(C('replace', None), C('add', None)).ok is True
+    assert couples(C('keep', None), C('add', None)).ok is True
+
+    # unjudged either side -> compatible (not judged), never a crash
+    assert couples(C(None, None), C('replace', None)).ok is True
+    assert couples(C('add', None), C(None, None)).ok is True
+
+    # the store applying replace/keep is the only Phase-1 gate (parity): an add
+    # producer into an or/and/xor store is NOT flagged in Phase 1
+    assert couples(C('add', None), C('or', None)).ok is True
+
+    # the reason names the producer's mode on a real shift
+    assert 'add' in couples(C('add', None), C('replace', None)).reason
