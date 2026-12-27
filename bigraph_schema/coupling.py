@@ -35,10 +35,16 @@ class Coupling:
     ``update_mode`` is one of :data:`UPDATE_MODES`, or ``None`` when the type has
     no single answer (``union`` of variants, ``any``, custom nodes). ``dimension``
     is the declared ``_units`` string, or ``None`` when none is declared.
+    ``states_own_rule`` is ``True`` for a self-asserting wrapper (``overwrite``,
+    ``const``, ``quote``): the engine applies such a port's own rule whatever the
+    store does, so it is never a shift. It is an independent *class* fact, not a
+    function of ``update_mode`` — ``string``/``path``/``boolean`` also have mode
+    ``replace`` but are **not** self-asserting.
     """
 
     update_mode: Optional[str]
     dimension: Optional[str]
+    states_own_rule: bool = False
 
 
 def _unwrap(schema: Any) -> Any:
@@ -73,10 +79,12 @@ def _update_mode(schema: Any) -> Optional[str]:
 
 
 def coupling_of(schema: Any) -> Coupling:
-    """The coupling descriptor of a schema: its update mode and its dimension."""
+    """The coupling descriptor of a schema: its update mode, its dimension, and
+    whether it is a self-asserting wrapper."""
     return Coupling(
         update_mode=_update_mode(schema),
-        dimension=(getattr(schema, '_units', '') or None))
+        dimension=(getattr(schema, '_units', '') or None),
+        states_own_rule=isinstance(_unwrap(schema), (Overwrite, Const, Quote)))
 
 
 #: Human phrasing of each update mode, for a shift's reason. Mirrors
@@ -110,12 +118,15 @@ def couples(producer: Coupling, store: Coupling) -> CoupleResult:
     """Decide, at one level, whether ``producer``'s updates survive ``store``'s
     apply unchanged — the per-level decision ``wire_check.iter_shifts`` makes.
 
-    A producer that states its own rule (``replace``/``keep``) is honoured by the
-    engine and never flagged. When either mode is unjudged (``None``) the pair is
-    not judged. Otherwise a shift is a store that *replaces* or *keeps* an update
-    the producer declares otherwise. Dimension is not judged in Phase 1.
+    A producer that states its own rule (a self-asserting wrapper — ``overwrite``,
+    ``const``, ``quote``) is honoured by the engine and never flagged; this is a
+    class fact (``states_own_rule``), not its ``update_mode`` — a plain ``string``
+    or ``boolean`` has mode ``replace`` yet is not self-asserting. When either
+    mode is unjudged (``None``) the pair is not judged. Otherwise a shift is a
+    store that *replaces* or *keeps* an update the producer declares otherwise.
+    Dimension is not judged in Phase 1.
     """
-    if producer.update_mode in ('replace', 'keep'):
+    if producer.states_own_rule:
         return CoupleResult(ok=True, reason=None)
     if producer.update_mode is None or store.update_mode is None:
         return CoupleResult(ok=True, reason=None)

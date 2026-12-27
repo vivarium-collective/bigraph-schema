@@ -75,8 +75,8 @@ def test_couples():
     assert couples(C('add', None), C('add', None)).ok is True
     assert couples(C('replace', None), C('replace', None)).ok is True
 
-    # a producer that states its own rule is honoured, never flagged (#319 skip);
-    # an overwrite output into an additive store is safe
+    # an output into an additive store is safe whatever its own mode (the store
+    # does not replace/keep, so nothing is reinterpreted)
     assert couples(C('replace', None), C('add', None)).ok is True
     assert couples(C('keep', None), C('add', None)).ok is True
 
@@ -90,6 +90,30 @@ def test_couples():
 
     # the reason names the producer's mode on a real shift
     assert 'add' in couples(C('add', None), C('replace', None)).reason
+
+
+def test_couples_skips_by_class_not_mode(core):
+    """The own-rule skip is for self-asserting wrappers (Overwrite/Const/Quote),
+    a class fact — NOT for any producer whose mode is replace/keep.
+
+    A String/Boolean/Path producer has mode 'replace' but is NOT a wrapper, so a
+    const (keep) store silently ignoring its update IS a shift — wire_check's
+    iter_shifts flags it (it only skips the wrapper classes), so couples must too.
+    Skipping those by mode would clear a real shift (false compatible).
+    """
+    from bigraph_schema.coupling import coupling_of, couples
+
+    keep_store = coupling_of(core.access('const[float]'))
+
+    # non-wrapper replace-mode producers into a keep store: real shifts
+    for non_wrapper in ('boolean', 'string'):
+        producer = coupling_of(core.access(non_wrapper))
+        assert producer.update_mode == 'replace'
+        assert couples(producer, keep_store).ok is False
+
+    # the genuine wrapper is still honoured (engine applies its own rule)
+    assert couples(coupling_of(core.access('overwrite[float]')), keep_store).ok is True
+    assert couples(coupling_of(core.access('const[float]')), keep_store).ok is True
 
 
 # ---------------------------------------------------------------------------
